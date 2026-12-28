@@ -293,7 +293,7 @@ def preguntas(d: dict) -> List[Tuple[str, Dict[str, int], str]]:
         ("   de ellos, CADUCADOS", n_cert(True), "Certificados, columna Certificado = CADUCADO"),
         ("TAREAS en total (un certificado compartido cuenta como una)", {x: tareas[x] for x in doms}, "Tareas del Excel"),
         ("Para Sistemas: BORRAR", n_act(8, "BORRAR"), "Para Sistemas"),
-        ("Para Sistemas: CERTIFICADO (renovarlo o cambiarlo)", n_act(8, "CERTIFICADO"), "Para Sistemas"),
+        ("Para Sistemas: CERTIFICADO (renovarlo, cambiarlo o completarlo)", n_act(8, "CERTIFICADO"), "Para Sistemas"),
         ("Para Sistemas: ARREGLAR", n_act(8, "ARREGLAR"), "Para Sistemas"),
         ("Para Sistemas: REVISAR", n_act(8, "REVISAR"), "Para Sistemas"),
         ("Migrados (redirigen a otro dominio nuestro)", n_act(8, VEREDICTO["migrados"]), "Activos, columna Veredicto"),

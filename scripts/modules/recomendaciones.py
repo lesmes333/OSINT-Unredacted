@@ -718,7 +718,7 @@ def _caducidad_dominio(disc: Dict) -> str:
     return max(fechas) if fechas else ""
 
 
-_RE_CADENA = re.compile(r"cadena|intermedio|no cubre|autofirmado|no verificable|negociación", re.IGNORECASE)
+_RE_CADENA = re.compile(r"cadena|intermedio|autoridad no reconocida|no cubre|autofirmado|no verificable|negociación", re.IGNORECASE)
 
 
 def _de_certificados(disc: Dict, dominio: str, hoy: str) -> List[Dict]:

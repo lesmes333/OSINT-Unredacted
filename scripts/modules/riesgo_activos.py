@@ -141,7 +141,7 @@ def evaluar_riesgo(activo: Dict) -> Dict:
         elif p.startswith("caduca en"):
             motivos.append(f"certificado TLS {p}")
             nivel = max(nivel, 1)
-        elif p.startswith("no cubre") or p.startswith("autofirmado") or p.startswith("cadena"):
+        elif p.startswith(("no cubre", "autofirmado", "cadena", "autoridad no reconocida")):
             motivos.append(f"certificado TLS {p}")
             nivel = max(nivel, 1)
 

@@ -115,6 +115,7 @@ def check_tls(host: str, port: int = 443, timeout: float = 6.0) -> Dict:
 
     # La verificación ha fallado: segunda conexión SIN verificar para poder
     # explicar por qué (caducado, nombre no cubierto, autofirmado…).
+    leido: Dict = {}
     ctx2 = ssl.create_default_context()
     ctx2.check_hostname = False
     ctx2.verify_mode = ssl.CERT_NONE
@@ -124,7 +125,8 @@ def check_tls(host: str, port: int = 443, timeout: float = 6.0) -> Dict:
                 der = ss.getpeercert(binary_form=True)
         if der:
             out["huella"] = hashlib.sha256(der).hexdigest()
-            _fill_cert_fields(out, _decode_cert_unverified(der), host)
+            leido = _decode_cert_unverified(der)
+            _fill_cert_fields(out, leido, host)
     except Exception:  # noqa: BLE001
         pass
 
@@ -137,7 +139,10 @@ def check_tls(host: str, port: int = 443, timeout: float = 6.0) -> Dict:
         out["autofirmado"] = True
         out["problema"] = "autofirmado"
     elif "unable to get local issuer" in motivo or "unable to get issuer" in motivo:
-        out["problema"] = "cadena incompleta o CA no reconocida (falta el intermedio)"
+        # Una autoridad pública dice en el certificado de dónde bajar el intermedio; si no lo dice, es interna o desconocida.
+        publica = any(str(u).startswith("http") for u in leido.get("caIssuers") or ())
+        out["problema"] = ("cadena incompleta (falta el intermedio)" if publica or not leido else
+                           f"autoridad no reconocida ({out['emisor'] or 'sin nombre'})")
     else:
         out["problema"] = f"no verificable ({motivo[:60]})"
     return out

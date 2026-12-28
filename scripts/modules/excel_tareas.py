@@ -8,7 +8,7 @@ import datetime as dt
 import re
 from typing import Any, Dict, List, Tuple
 
-from . import mapa_dns, versiones
+from . import cambios_amenazas, mapa_dns, versiones
 from .enlaces import fechas, limpio
 
 EQUIPOS = ("Sistemas", "Desarrollo")
@@ -16,6 +16,7 @@ PRIORIDAD = {"HOY": "Crítica", "ESTA SEMANA": "Alta", "ESTE MES": "Media", "CUA
 COLOR = {"Crítica": "FF7C80", "Alta": "F8CBAD", "Media": "FFE699", "Baja": "E7E6E6"}
 ESTADOS = {"abierto": "Pendiente", "en curso": "En curso"}
 COLOR_DNS = {"Borrar": "FF7C80", "Pasar al DNS interno": "F8CBAD", "Redirigir o borrar": "FFD966", "Preguntar antes de borrar": "FFF2CC",
+             **dict.fromkeys(mapa_dns.ETIQUETAS_CERT, "FFD966"), "Hay que cambiarlo": "FF7C80",
              **{v[1]: v[2] for v in mapa_dns.ESTADOS.values() if v[1] != "Borrar"}, "CADUCADO": "FF7C80", "Caduca pronto": "FFD966", "Válido": "C6E0B4"}
 LISTA_ESTADOS = ("Pendiente", "En curso", "Hecho", "No aplica")
 
@@ -27,7 +28,7 @@ TAREA = {
     "panel_expuesto": ("Quitar de Internet un panel de administración", "Dejarlo accesible solo desde la VPN o desde las IP que lo usan."),
     "cert_por_caducar": ("Renovar un certificado antes de que caduque", "Renovarlo e instalarlo en todos los sitios del detalle."),
     "cert_caducado": ("Cambiar un certificado caducado", "Instalar uno en vigor en los sitios del detalle, o borrar el nombre si ya no se usa."),
-    "cert_cadena": ("Corregir certificados mal instalados", "Instalar la cadena completa, o un certificado que incluya el nombre."),
+    "cert_cadena": ("Corregir certificados mal instalados", "No es por la fecha: a unos les falta el intermedio y otros sirven el certificado de otro nombre. En la lista está qué toca en cada uno."),
     "dominio_por_caducar": ("Renovar un dominio", "Renovarlo en el registrador y dejar puesta la renovación automática."),
     "dns_borrar": ("Borrar nombres muertos del DNS", "Confirmar que nadie los usa y borrar el registro."),
     "www_sin_destino": ("Hacer que el nombre con www lleve a la web", "Redirigirlo a la dirección buena con un certificado que lo incluya, o borrarlo si no se usa."),
@@ -147,12 +148,12 @@ def _donde(h: str, hosts: Dict) -> str:
     return ", ".join(x for x in (" y ".join((a.get("ips") or [])[:3]), _sitio(a)) if x)
 
 
-def _de_cadena(_a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
+def _de_cadena(a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
     filas = []
     for h in r.get("elementos") or []:
-        que = str(((hosts.get(h) or {}).get("tls") or {}).get("problema") or "certificado mal instalado")
-        filas.append([h, que, _donde(h, hosts), "Instalar uno que incluya este nombre, o borrar el nombre si no se usa."
-                      if "no cubre" in que else "Instalar el certificado con su cadena completa (falta el intermedio)."])
+        c = mapa_dns.certificado({"resuelve": True, **(hosts.get(h) or {})})
+        c = mapa_dns.completar_cert(c, {}, a.get("expuestos") or {})
+        filas.append([h, mapa_dns._frase_cert(c) if c["tipo"] else "Certificado mal instalado.", _donde(h, hosts), mapa_dns._accion_cert(c)])
     return filas
 
 
@@ -238,13 +239,13 @@ def _objetivo(a: Dict, cache: Dict) -> str:
     return versiones.objetivo(programa, version, cache) if a["tipo"] == "software_vulnerable" else ""
 
 
-def nombres_dns(informes: Dict[str, Dict]) -> List[Dict]:
+def nombres_dns(informes: Dict[str, Dict], expuestos: Dict = None) -> List[Dict]:
     """Todos los nombres de todos los dominios, con lo que hay que hacer y dónde están alojados."""
     filas: List[Dict] = []
     for dominio, d in informes.items():
         disc = d.get("discovery") or {}
         if disc.get("inventario") and (disc.get("higiene_dns") or {}).get("acciones"):
-            filas += mapa_dns.construir(disc["inventario"], disc["higiene_dns"], dominio)
+            filas += mapa_dns.construir(disc["inventario"], disc["higiene_dns"], dominio, expuestos)
     for f in filas:
         donde = "" if f["donde"] in ("—", "-") else f["donde"].replace(" · ", ", ")
         f["alojado"] = ", ".join(x for x in (donde, f["region"] if f["region"] not in ("", "global") else "") if x)
@@ -269,10 +270,17 @@ def alojamientos(filas: List[Dict]) -> List[Dict]:
 def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Dict = None, cache_versiones: Dict = None) -> Dict:
     """Las tareas de los dos equipos, cada una con su detalle. `mod`: lo de informe_unico.construir."""
     hosts, por_clave = _hosts(informes), {r["clave"]: r for r in recs}
+    # Certificados en vigor con la clave en el código: no hay que volver a instalarlos en ningún sitio.
+    expuestos = {}
+    for a in mod["acciones"]:
+        if a["tipo"] == "clave_privada_en_codigo" and a["id"].startswith("clave_cert:"):
+            cn, _, caduca = a["id"][len("clave_cert:"):].rpartition(":")
+            expuestos[cn, mapa_dns._fecha(caduca)] = f"tarea {a['n']}"
     tareas = []
     for a in mod["acciones"]:
         if a["equipo"] not in EQUIPOS:
             continue
+        a = {**a, "expuestos": expuestos}
         r = por_clave[a["id"]]
         version = _objetivo(a, cache_versiones or {})
         a = {**a, "version_objetivo": version}
@@ -288,7 +296,7 @@ def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Di
     return {"fecha": mod["fecha"], "dominios": mod["dominios"], "tareas": tareas,
             "de_otros": sum(a["equipo"] not in EQUIPOS for a in mod["acciones"]),
             "vulnerabilidades": mod.get("vulnerabilidades") or [], "sin_comprobar": mod.get("sin_comprobar") or [],
-            "dns": nombres_dns(informes),
+            "dns": nombres_dns(informes, expuestos),
             "codigo_leido": str((codigo or {}).get("fecha") or "")[:10]}
 
 
@@ -484,6 +492,18 @@ def libro(d: Dict):
     return wb
 
 
+def _hacer_cert(g: Dict) -> str:
+    if g["expuesto"]:
+        return f"Emitir otro con una clave nueva: la de este está en el código ({g['expuesto']}). No es por la fecha."
+    if g["estado"] == "CADUCADO":
+        if g["nuevo_expuesto"]:
+            return f"Cambiarlo donde siga puesto por el que salga de la {g['nuevo_expuesto']}, no por el nuevo que ya hay."
+        return _llano(f"Cambiarlo donde siga puesto: ya hay uno nuevo, hasta el {g['nuevo']}.") if g["nuevo"] else "Cambiarlo donde siga puesto, o quitar el nombre."
+    if g["dias"] is not None and cambios_amenazas.tramo_cert(g["dias"], g["emisor"]):      # el mismo plazo que la tarea de renovarlo
+        return _llano(f"Renovarlo antes del {g['caduca']}.")
+    return "Nada."
+
+
 def _hojas_dns(wb, filas: List[Dict], e: Dict) -> None:
     quitar = sorted((f for f in filas if f["limpieza"]),
                     key=lambda f: (mapa_dns.LIMPIEZA.index(f["limpieza"]), f["dominio"], f["host"]))
@@ -505,19 +525,19 @@ def _hojas_dns(wb, filas: List[Dict], e: Dict) -> None:
 
     _hoja(wb, "Mapa DNS", f"Mapa DNS: todos los nombres ({len(filas)})",
           "Para buscar un nombre o filtrar: por Qué hacer, por Dónde está alojado o por Entorno.",
-          [("Nombre", 38), ("Dominio", 13), ("Qué hacer", 22), ("Qué le pasa", 56), ("Dónde está alojado", 30), ("Apunta a", 26), ("Entorno", 16),
+          [("Nombre", 38), ("Dominio", 13), ("Qué hacer", 22), ("Qué le pasa", 56), ("Cómo se arregla", 52), ("Dónde está alojado", 30), ("Apunta a", 26), ("Entorno", 16),
            ("Cómo responde hoy", 30), ("Certificado", 34), ("El certificado caduca", 13), ("¿Está en el código?", 44), ("Visto por primera vez", 13)],
-          [[f["host"], f["dominio"], f["limpieza"] or f["que_hacer"], _llano(f["frase"]), f["alojado"], f["cname"] or "\n".join(f["ip"].split()), f["entorno"], f["web"],
+          [[f["host"], f["dominio"], f["limpieza"] or f["que_hacer"], _llano(f["frase"]), _llano(f["antes"] or (f["accion"] if f["codigo"] in mapa_dns.ACCIONABLES else "")), f["alojado"], f["cname"] or "\n".join(f["ip"].split()), f["entorno"], f["web"],
             _llano(f["cert_texto"]), _dia(f["cert"].get("caduca")), _llano(f["declarado"]), _dia(f["primera_vez"])] for f in filas],
           e, prioridad_en=3, fijas=1)
 
     certs = mapa_dns.inventario_certificados(filas)
     if certs:
         _hoja(wb, "Certificados", f"Certificados instalados ({len(certs)})", "Del que antes caduca al que más dura.",
-              [("Estado", 15), ("Certificado", 28), ("Caduca el", 13), ("Días que quedan", 11), ("Nombres que lo usan", 12), ("Emitido por", 20),
+              [("Estado", 18), ("Qué hacer", 44), ("Certificado", 28), ("Caduca el", 13), ("Días que quedan", 11), ("Nombres que lo usan", 12), ("Emitido por", 20),
                ("Dónde está instalado", 36), ("Dominio", 16), ("No vale para estos", 50), ("Cuáles son", 110)],
-              [[g["estado"], g["cn"], _dia(g["caduca"]), g["dias"], len(g["hosts"]) + len(g["no_vale"]), g["emisor"], _llano(g["donde"]), g["dominios"],
-                _varios(g["no_vale"], 1500), _varios(g["hosts"], 1500)] for g in certs], e, prioridad_en=1, fijas=2)
+              [["Hay que cambiarlo" if g["expuesto"] else g["estado"], _hacer_cert(g), g["cn"], _dia(g["caduca"]), g["dias"], len(g["hosts"]) + len(g["no_vale"]), g["emisor"], _llano(g["donde"]), g["dominios"],
+                _varios(g["no_vale"], 1500), _varios(g["hosts"], 1500)] for g in certs], e, prioridad_en=1, fijas=3)
 
 
 def _resumen(ws, d: Dict, sitio: Dict[int, Tuple[str, int]], e: Dict) -> None:

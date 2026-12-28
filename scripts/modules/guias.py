@@ -238,7 +238,7 @@ GUIAS: Dict[str, Dict] = {
         ],
         "contener": [],
         "corregir": [
-            "Cadena incompleta: instalar el fichero «fullchain» (certificado + intermedios), no solo el certificado.",
+            "Cadena incompleta: no hace falta renovarlo. Instalar el fichero «fullchain» (certificado + intermedios), no solo el certificado; en Plesk, rellenar la casilla «Certificado CA».",
             "Nombre que no coincide: emitir un certificado que incluya ese nombre, o corregir a qué servicio apunta el DNS.",
         ],
         "cerrado_cuando": ["`openssl s_client` devuelve «Verify return code: 0 (ok)» para el nombre."],

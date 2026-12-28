@@ -308,7 +308,11 @@ retirarlo. Algún navegador salta solo a la buena, así que conviene comprobarlo
 - **Sistemas** y **Desarrollo**: una fila por tarea, con prioridad, qué hacer, fecha límite, estado y responsable.
 - **Limpieza de DNS**: los nombres para quitar o revisar, con el motivo, qué comprobar antes, a dónde apuntan y dónde están alojados; lista para quien lleve el DNS.
 - **Alojamiento**: cada máquina, balanceador o servicio, con los nombres que tiene.
-- **Mapa DNS** y **Certificados**: todos los nombres y todos los certificados, para buscar y filtrar.
+- **Mapa DNS** y **Certificados**: todos los nombres y todos los certificados, para buscar y filtrar. Lo que toca con cada certificado:
+  - *Renovar*: ha caducado o le queda poco, y no hay otro nuevo.
+  - *Instalar el certificado nuevo*: ya hay uno renovado en otros servidores y en este no se cambió.
+  - *Poner otro certificado*: el servidor entrega el de otro nombre; renovarlo no lo arregla.
+  - *Completar el certificado*: es válido, pero el servidor no entrega el intermedio.
 - **Detalle**: una fila por cada máquina, nombre o fichero que hay que tocar.
 - **Vulnerabilidades**: los fallos de los programas antiguos y a qué versión subir.
 - **Paso a paso**: cómo comprobar, arreglar y dar por hecha cada tarea.

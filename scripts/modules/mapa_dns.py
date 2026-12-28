@@ -30,8 +30,8 @@ from .utils import escribir_atomico
 ESTADOS: "OrderedDict[str, Tuple[int, str, str, str, str]]" = OrderedDict([
     ("BORRAR", (1, "Borrar", "F4B6A6", "#e5534b",
                 "Nombre muerto: sigue en el DNS pero apunta a algo que ya no existe. Hay que borrar el registro.")),
-    ("CERT", (2, "Renovar certificado", "FFD966", "#d4a017",
-              "El certificado (el candado del navegador) está caducado, a punto de caducar o no vale para ese nombre.")),
+    ("CERT", (2, "Corregir certificado", "FFD966", "#d4a017",
+              "El certificado (el candado del navegador) está caducado, a punto de caducar, mal instalado o es de otro nombre.")),
     ("ARREGLAR", (3, "Arreglar", "F8CBAD", "#e0823d",
                   "Se usa, pero algo falla: el servicio no responde, no tiene HTTPS o publica una dirección interna.")),
     ("REVISAR", (4, "Confirmar si se usa", "FFF2CC", "#b08800",
@@ -85,7 +85,8 @@ def certificado(a: Dict) -> Dict:
     """Estado del certificado en palabras: {tipo, texto, caduca, dias, cn, emisor}."""
     t = a.get("tls") or {}
     out = {"tipo": "", "texto": "—", "caduca": _fecha(t.get("caduca_el", "")),
-           "dias": t.get("dias_restantes"), "cn": t.get("cn", ""), "emisor": t.get("emisor", "")}
+           "dias": t.get("dias_restantes"), "cn": t.get("cn", ""), "emisor": t.get("emisor", ""),
+           "cubre": t.get("cubre_nombre"), "host": a.get("host", "")}
     if not a.get("resuelve"):
         return dict(out, caduca="", dias=None)
     if not t.get("comprobado"):
@@ -221,29 +222,90 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
     return "OK", frase, "Nada.", ""
 
 
+# Lo que toca hacer con un certificado: «renovar» solo cuando es la fecha lo que falla.
+ETIQUETAS_CERT = ("Renovar certificado", "Instalar el certificado nuevo", "Poner otro certificado", "Completar el certificado", "Revisar el certificado")
+
+
+def cubre(cn: str, host: str) -> bool:
+    """Si un certificado de `cn` vale para `host`. El asterisco solo cubre un nivel."""
+    cn, host = cn.lower(), host.lower()
+    return bool(cn) and (cn == host or cn.startswith("*.") and host.partition(".")[2] == cn[2:])
+
+
+def _de_otro(c: Dict) -> bool:
+    return c["tipo"] == "no_cubre" or c["tipo"] in ("caducado", "pronto") and c.get("cubre") is False
+
+
+def _etiqueta_cert(c: Dict) -> str:
+    if _de_otro(c) or "autofirmado" in c["texto"].lower() or "autoridad no reconocida" in c["texto"].lower():
+        return ETIQUETAS_CERT[2]
+    if c["tipo"] in ("caducado", "pronto"):
+        return ETIQUETAS_CERT[1 if c.get("nuevo") else 0]
+    return ETIQUETAS_CERT[3 if "cadena incompleta" in c["texto"].lower() else 4]
+
+
 def _frase_cert(c: Dict) -> str:
+    if _de_otro(c):
+        frase = f"El servidor entrega el certificado de «{c['cn'] or 'otro nombre'}», que no vale para este nombre: el navegador da error."
+        if c["cn"].startswith("*.") and c.get("host", "").endswith(c["cn"][1:]):
+            frase += " El asterisco solo cubre un nivel."
+        return frase + (f" Además está caducado desde el {c['caduca']}." if c["tipo"] == "caducado" else "") + " Renovar ese no lo arregla."
     if c["tipo"] == "caducado":
         return f"El certificado caducó el {c['caduca']}" + (f" (hace {_dias(c['dias'])})." if c["dias"] is not None else ".") \
-            + " Los navegadores avisan de «sitio no seguro»."
+            + " Los navegadores avisan de «sitio no seguro»." \
+            + (f" Ya hay uno nuevo (hasta el {c['nuevo']}) en otros servidores, pero en este no se ha cambiado." if c.get("nuevo") else "")
     if c["tipo"] == "pronto":
-        return f"El certificado caduca el {c['caduca']} (en {_dias(c['dias'])})."
-    if c["tipo"] == "no_cubre":
-        return f"El certificado que se sirve es de «{c['cn']}» y no vale para este nombre: el navegador da error."
+        return f"El certificado caduca el {c['caduca']} (en {_dias(c['dias'])})." \
+            + (f" Ya hay uno nuevo (hasta el {c['nuevo']}) en otros servidores, pero en este no se ha cambiado." if c.get("nuevo") else "")
+    if "cadena incompleta" in c["texto"].lower():
+        return (("El certificado es válido" + (f" hasta el {c['caduca']}" if c["caduca"] else "") + ": no es un problema de fecha. ")
+                + "El servidor lo entrega incompleto: falta el intermedio, el fichero que lo une con la autoridad que lo emitió"
+                + (f" ({c['emisor']})" if c["emisor"] else "") + ". El navegador suele abrir la web igual, pero aplicaciones, "
+                "integraciones y monitores pueden rechazarla.")
     return c["texto"] + "."
 
 
 def _accion_cert(c: Dict) -> str:
+    """Cómo se arregla. `c["expuesto"]` y `c["evitar"]`: la clave de ese certificado está en el código (dónde se cuenta)."""
+    if _de_otro(c):
+        padre = c.get("host", "").partition(".")[2]
+        ejemplo = f" (por ejemplo, uno de «*.{padre}»)" if padre.count(".") else ""
+        return (f"Instalar en ese servidor un certificado que incluya este nombre{ejemplo}, o borrar el registro si ya no se usa."
+                + (f" No poner el actual de «{c['evitar'][0]}»: su clave está en el código ({c['evitar'][1]})." if c.get("evitar") else ""))
     if c["tipo"] in ("caducado", "pronto"):
+        if c.get("nuevo") and c.get("nuevo_expuesto"):
+            return f"Instalar aquí uno emitido con otra clave: la del nuevo que ya hay está en el código ({c['nuevo_expuesto']})."
+        if c.get("nuevo"):
+            return f"Instalar aquí el nuevo de «{c['cn']}», sin pedir otro." \
+                + ("" if "nuevo_expuesto" in c else " Mirar antes en las recomendaciones que su clave no esté expuesta.")
         return f"Renovar el certificado «{c['cn']}»." if c["cn"] else "Renovar el certificado."
     if c["tipo"] == "otro":
         # El certificado vale para el nombre: emitir otro no arregla la cadena.
         texto = c["texto"].lower()
         if "cadena incompleta" in texto:
-            return "Instalar el certificado con sus intermedios (el fichero «fullchain»). Si la autoridad es interna, usar una pública."
-        if "autofirmado" in texto:
-            return "Sustituir el certificado autofirmado por uno de una autoridad reconocida."
+            de = f" de {c['emisor']}" if c["emisor"] else ""
+            if c.get("expuesto"):
+                return (f"Este certificado hay que cambiarlo de todas formas, porque su clave está en el código ({c['expuesto']}). "
+                        f"Al instalar el que lo sustituya, poner también los intermedios{de} (fichero «fullchain»; en Plesk, la casilla «Certificado CA»).")
+            return (f"Añadir en ese servidor los intermedios{de}: instalar el fichero «fullchain» o, en Plesk, rellenar la casilla "
+                    "«Certificado CA». No hace falta pedir otro certificado.")
+        if "autofirmado" in texto or "autoridad no reconocida" in texto:
+            return "Sustituir el certificado por uno de una autoridad reconocida."
         return "Revisar cómo está instalado el certificado."
     return "Instalar un certificado que incluya este nombre (o borrar el registro si ya no se usa)."
+
+
+def completar_cert(c: Dict, nuevos: Dict[str, str], expuestos: Optional[Dict[Tuple[str, str], str]]) -> Dict:
+    """Añade a un certificado lo que se sabe de los demás: si ya hay uno nuevo y si alguna clave está en el código.
+
+    `nuevos`: {cn: caducidad} de los que se sirven en vigor. `expuestos`: {(cn, caducidad): dónde se cuenta}, o None si no se sabe."""
+    nuevo = nuevos.get(c["cn"], "") if c["tipo"] in ("caducado", "pronto") else ""
+    if nuevo and nuevo != c["caduca"]:
+        c = dict(c, nuevo=nuevo, **({} if expuestos is None else {"nuevo_expuesto": expuestos.get((c["cn"], nuevo), "")}))
+    if expuestos:
+        evitar = next(((cn, sitio) for (cn, _), sitio in expuestos.items() if cubre(cn, c["host"])), None)
+        c = dict(c, expuesto=expuestos.get((c["cn"], c["caduca"]), ""), evitar=evitar)
+    return c
 
 
 def _declarado(x: Dict, consultado: bool) -> str:
@@ -296,20 +358,24 @@ def antes_de_quitar(que: str, x: Dict, a: Dict) -> str:
     return "Mirar si la máquina existe todavía y para qué era."
 
 
-def construir(inventario: Dict, higiene: Dict, dominio: str = "") -> List[Dict]:
-    """Una fila por nombre, con el veredicto en lenguaje llano."""
+def construir(inventario: Dict, higiene: Dict, dominio: str = "", expuestos: Optional[Dict[Tuple[str, str], str]] = None) -> List[Dict]:
+    """Una fila por nombre, con el veredicto en lenguaje llano. `expuestos`: ver `completar_cert`."""
     dominio = dominio or higiene.get("dominio") or inventario.get("dominio", "")
     por_host = {a["host"]: a for a in inventario.get("activos", []) or []}
     consultado = bool((higiene.get("resumen") or {}).get("codigo_consultado"))
     nuevos = set((higiene.get("comparativa") or {}).get("nuevos", []))
     hay_anterior = bool((higiene.get("comparativa") or {}).get("disponible"))
+    nuevos_cert: Dict[str, str] = {}
+    for t in sorted((a.get("tls") or {} for a in por_host.values()), key=lambda t: t.get("caduca_el") or ""):
+        if t.get("cn") and (t.get("dias_restantes") or 0) > 30:
+            nuevos_cert[t["cn"]] = _fecha(t["caduca_el"])
     filas: List[Dict] = []
     for cat, lista in (higiene.get("acciones") or {}).items():
         if cat == "inventariar":
             continue
         for x in lista:
             a = por_host.get(x["host"], {})
-            cert = certificado(a)
+            cert = completar_cert(certificado(a), nuevos_cert, expuestos)
             codigo, frase, que, prioridad = _veredicto(cat, x, a, cert)
             if x.get("en_uso"):
                 # Confirmado en uso por la casa: fuera cualquier «o borrar el registro».
@@ -321,7 +387,7 @@ def construir(inventario: Dict, higiene: Dict, dominio: str = "") -> List[Dict]:
             ent = (a.get("entorno_info") or {}).get("entorno", x.get("entorno", ""))
             filas.append({
                 "dominio": dominio, "host": x["host"], "codigo": codigo,
-                "que_hacer": ESTADOS[codigo][1], "prioridad": prioridad,
+                "que_hacer": _etiqueta_cert(cert) if codigo == "CERT" else ESTADOS[codigo][1], "prioridad": prioridad,
                 "frase": frase, "accion": que,
                 "entorno": ENTORNOS.get(ent, _mayus(ent)) or "Sin determinar",
                 "donde": x.get("donde", "") if a.get("resuelve") or a.get("cnames") else "—",
@@ -354,10 +420,10 @@ def _clave_cert(f: Dict) -> Tuple[str, str, str]:
 def _agrupar_certificados(filas: List[Dict]) -> None:
     """Marca los nombres cuyo ÚNICO problema es un certificado compartido que caduca."""
     grupos = Counter(_clave_cert(f) for f in filas
-                     if f["codigo"] == "CERT" and f["cert"]["tipo"] in ("caducado", "pronto"))
+                     if f["codigo"] == "CERT" and f["cert"]["tipo"] in ("caducado", "pronto") and not _de_otro(f["cert"]))
     for f in filas:
         if f["codigo"] == "CERT" and f["cert"]["tipo"] in ("caducado", "pronto") \
-                and grupos[_clave_cert(f)] >= MIN_GRUPO_CERT:
+                and not _de_otro(f["cert"]) and grupos[_clave_cert(f)] >= MIN_GRUPO_CERT:
             f["grupo_cert"] = "|".join(_clave_cert(f))
 
 
@@ -371,7 +437,7 @@ def grupos_certificado(filas: List[Dict]) -> List[Dict]:
         g = out.setdefault(f["grupo_cert"], {
             "clave": f["grupo_cert"], "dominio": f["dominio"], "cn": c["cn"], "caduca": c["caduca"],
             "dias": c["dias"], "tipo": c["tipo"], "emisor": c["emisor"], "hosts": [], "donde": Counter(),
-            "prioridad": "MEDIA"})
+            "prioridad": "MEDIA", "cert": c, "que_hacer": f["que_hacer"]})
         g["hosts"].append(f["host"])
         g["donde"][f["donde"]] += 1
         if PRIORIDADES[f["prioridad"]] < PRIORIDADES[g["prioridad"]]:
@@ -384,7 +450,8 @@ def grupos_certificado(filas: List[Dict]) -> List[Dict]:
                       + f". Lo usan {len(g['hosts'])} nombres"
                       + (": cuando caduque, todos darán error de seguridad a la vez." if g["tipo"] == "pronto"
                          else ": todos dan ya error de seguridad."))
-        g["accion"] = f"Renovar el certificado «{g['cn']}» e instalarlo en {g['donde'] or 'el servidor'}. Una sola renovación arregla los {len(g['hosts'])}."
+        g["accion"] = (f"{_accion_cert(g['cert'])} Está en {g['donde'] or 'el servidor'}." if g["cert"].get("nuevo") else
+                       f"Renovar el certificado «{g['cn']}» e instalarlo en {g['donde'] or 'el servidor'}. Una sola renovación arregla los {len(g['hosts'])}.")
     return sorted(out.values(), key=lambda g: (PRIORIDADES[g["prioridad"]], g["dias"] if g["dias"] is not None else 0))
 
 
@@ -398,7 +465,10 @@ def inventario_certificados(filas: List[Dict]) -> List[Dict]:
         g = out.setdefault((c["cn"], c["caduca"], c["emisor"]), {
             "cn": c["cn"], "caduca": c["caduca"], "emisor": c["emisor"], "dias": c["dias"],
             "hosts": [], "no_vale": [], "dominios": set(), "donde": Counter()})
-        (g["no_vale"] if c["tipo"] == "no_cubre" else g["hosts"]).append(f["host"])
+        g["expuesto"] = c.get("expuesto") or ""
+        g["nuevo"] = g.get("nuevo") or c.get("nuevo") or ""
+        g["nuevo_expuesto"] = g.get("nuevo_expuesto") or c.get("nuevo_expuesto") or ""
+        (g["no_vale"] if _de_otro(c) else g["hosts"]).append(f["host"])
         g["dominios"].add(f["dominio"])
         g["donde"][f["donde"]] += 1
     for g in out.values():
@@ -412,7 +482,7 @@ def inventario_certificados(filas: List[Dict]) -> List[Dict]:
 
 def tareas(filas: List[Dict]) -> List[Dict]:
     """Lista de trabajo: lo accionable, con los certificados compartidos como una sola tarea."""
-    out = [{"prioridad": g["prioridad"], "codigo": "CERT", "que_hacer": ESTADOS["CERT"][1],
+    out = [{"prioridad": g["prioridad"], "codigo": "CERT", "que_hacer": g["que_hacer"],
             "host": f"{len(g['hosts'])} nombres de {g['dominio']} (certificado {g['cn']})",
             "frase": g["frase"], "accion": g["accion"], "entorno": "Varios", "donde": g["donde"],
             "cert_texto": ("CADUCADO" if g["tipo"] == "caducado" else "Caduca") + f" el {g['caduca']}",

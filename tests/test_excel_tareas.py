@@ -13,7 +13,7 @@ import openpyxl
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts import recomendaciones as cli                                                    # noqa: E402
-from scripts.modules import excel_tareas as xt, hallazgos as hz, versiones                    # noqa: E402
+from scripts.modules import excel_tareas as xt, hallazgos as hz, mapa_dns, versiones          # noqa: E402
 from scripts.modules import recomendaciones as rec                                            # noqa: E402
 from tests.test_recomendaciones import DOM, M1, M2, M3, _activo, _ConCarpeta, _informe, _puerto    # noqa: E402
 
@@ -132,6 +132,38 @@ class TestHojasDns(unittest.TestCase):
         self.assertEqual(xt._poner(w.active, 1, 1, xt._dia("17-06-2027")).number_format, "dd/mm/yyyy")
         self.assertEqual(xt._dia("17-06-2027"), xt._dia("2027-06-17"))
         self.assertEqual(xt._llano("caducó el 03-12-2026 y 2026-12-04"), "caducó el 03/12/2026 y 04/12/2026")
+
+    def _cert(self, host, problema="", cn="*.ejemplo.com", caduca="2099-06-17", dias=170, expuestos=None, nuevos=None, **k):
+        c = mapa_dns.certificado({"host": host, "resuelve": True, "tls": {
+            "comprobado": True, "problema": problema, "cn": cn, "caduca_el": caduca, "dias_restantes": dias, "emisor": "Autoridad SA", **k}})
+        c = mapa_dns.completar_cert(c, nuevos or {}, expuestos)
+        return mapa_dns._etiqueta_cert(c), mapa_dns._frase_cert(c), mapa_dns._accion_cert(c)
+
+    def test_renovar_solo_si_falla_la_fecha(self):
+        que, frase, hacer = self._cert("ejemplo.com", "cadena incompleta (falta el intermedio)")
+        self.assertEqual(que, "Completar el certificado")
+        self.assertIn("no es un problema de fecha", frase)
+        self.assertIn("No hace falta pedir otro", hacer)
+        que, frase, hacer = self._cert("a.ejemplo.net", "no cubre el nombre (certificado para *.ejemplo.com)")
+        self.assertEqual(que, "Poner otro certificado")
+        self.assertIn("«*.ejemplo.net»", hacer)
+        self.assertNotIn("asterisco", frase)
+        self.assertIn("El asterisco solo cubre un nivel", self._cert("a.b.ejemplo.com", "no cubre el nombre (x)")[1])
+        caducado = {"problema": "CADUCADO el 2025-12-03", "caduca": "2025-12-03", "dias": -14}
+        self.assertEqual(self._cert("a.ejemplo.com", **caducado)[0], "Renovar certificado")
+        self.assertEqual(self._cert("a.ejemplo.net", **caducado, cubre_nombre=False)[0], "Poner otro certificado")
+        que, _, hacer = self._cert("a.ejemplo.com", **caducado, nuevos={"*.ejemplo.com": "17-06-2099"}, expuestos={})
+        self.assertEqual((que, "sin pedir otro" in hacer), ("Instalar el certificado nuevo", True))
+
+    def test_no_propone_el_certificado_con_la_clave_en_el_codigo(self):
+        exp = {("*.ejemplo.com", "17-06-2099"): "tarea 3"}
+        self.assertIn("hay que cambiarlo de todas formas", self._cert("ejemplo.com", "cadena incompleta (falta el intermedio)", expuestos=exp)[2])
+        self.assertIn("No poner el actual de «*.ejemplo.com»", self._cert("a.ejemplo.com", "no cubre el nombre (x)", cn="*.ejemplo.net", expuestos=exp)[2])
+        self.assertIn("otra clave", self._cert("a.ejemplo.com", "CADUCADO el 2025-12-03", caduca="2025-12-03", dias=-14, expuestos=exp,
+                                                nuevos={"*.ejemplo.com": "17-06-2099"})[2])
+        g = {"expuesto": "", "estado": "CADUCADO", "nuevo": "17-06-2099", "nuevo_expuesto": "tarea 3", "dias": -14, "emisor": "", "caduca": ""}
+        self.assertIn("tarea 3, no por el nuevo", xt._hacer_cert(g))
+        self.assertEqual(xt._hacer_cert({**g, "estado": "Válido", "dias": 300}), "Nada.")
 
     def test_sin_higiene_no_hay_hojas(self):
         self.assertEqual(xt.nombres_dns({DOM: {"discovery": {"inventario": {"activos": []}}}}), [])
