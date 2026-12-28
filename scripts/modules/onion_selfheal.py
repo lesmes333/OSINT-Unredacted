@@ -175,12 +175,15 @@ def self_heal_onions(seeds: Optional[List[Dict]] = None,
         for onion in cands:
             probed += 1
             v = _verify_onion(onion, aliases)
-            if v and v["alive"]:
+            # Uno vivo que no se identifica solo vale si no hay otro que sí.
+            if v and v["alive"] and (v["matches_alias"] or not chosen):
                 chosen = {"onion": "http://" + re.sub(r"^https?://", "", onion), "title": v["title"],
                           "matched_alias": v["matches_alias"]}
-                used_onions.add(onion)
-                break
+                if v["matches_alias"]:
+                    break
         if chosen:
+            used_onions.add(re.sub(r"^https?://", "", chosen["onion"]))
+            used_onions.add(chosen["onion"])
             healed.append({"key": forum["key"], "name": forum["name"], **chosen})
         else:
             still_down.append({"key": forum["key"], "name": forum["name"],

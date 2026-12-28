@@ -153,7 +153,9 @@ def _cambios_de(data: Dict, dudosos: set = frozenset()) -> List[Tuple[int, str]]
     from .diffing import nombres_nuevos
     dominio, ch = data.get("dominio_analizado", ""), data.get("changes_since_last_scan") or {}
     if ch.get("status") != "ok":
-        return [(9, f"{dominio}: no se sabe qué ha cambiado, no hay un escaneo de otro día con el que comparar.")]
+        por = {"desactivado": "la comparación se desactivó en este escaneo",
+               "error": "la comparación falló"}.get(str(ch.get("status")), "no hay un escaneo de otro día con el que comparar")
+        return [(9, f"{dominio}: no se sabe qué ha cambiado, {por}.")]
     out = []
     for c in (ch.get("amenazas") or {}).get("cambios") or []:
         sev = str(c.get("severidad") or "info")

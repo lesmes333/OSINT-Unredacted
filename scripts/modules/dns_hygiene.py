@@ -85,6 +85,14 @@ def es_config_infra(origen: str) -> bool:
     return ruta.endswith("/lb/terragrunt.hcl") or ("/sites/" in ruta and ruta.endswith(".conf"))
 
 
+def _ip_normal(ip: str) -> str:
+    """La misma IP escrita siempre igual: «2001:DB8:0:0::1» y «2001:db8::1» son la misma."""
+    try:
+        return str(ipaddress.ip_address(str(ip).strip()))
+    except ValueError:
+        return str(ip).strip().lower()
+
+
 def _es_privada(ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
@@ -333,9 +341,9 @@ def cruzar_con_zona(activos: List[Dict], zone: Optional[DnsZone], fuentes: Dict[
             fila["detalle"] = (a or {}).get("estado_dns", "sin datos")
             out["zona_no_resuelve"].append(fila)
         else:
-            vivo_ips = set(a.get("ips", []) + a.get("ipv6", []))
+            vivo_ips = {_ip_normal(i) for i in a.get("ips", []) + a.get("ipv6", [])}
             vivo_cn = {c.lower().rstrip(".") for c in a.get("cnames", [])}
-            if esperado["ips"] and vivo_ips and not vivo_ips & set(esperado["ips"]):
+            if esperado["ips"] and vivo_ips and not vivo_ips & {_ip_normal(i) for i in esperado["ips"]}:
                 fila["detalle"] = f"en vivo resuelve a {' '.join(sorted(vivo_ips))}"
                 out["zona_discrepa"].append(fila)
             elif (esperado["cnames"] or esperado["alias"]) and vivo_cn and not (
@@ -388,6 +396,12 @@ def apuntados_por_otros(activos: Sequence[Dict], zone: Optional[DnsZone] = None)
             if any(not q.endswith(" de " + d) for q in quienes)}
 
 
+def _zonas_de(host: str) -> List[str]:
+    """Las zonas de las que cuelga un nombre, de la más cercana a la más alta."""
+    partes = host.lower().rstrip(".").split(".")
+    return [".".join(partes[i:]) for i in range(1, len(partes) - 1)]
+
+
 def dudas_para_borrar(a: Dict, codigo_consultado: bool, apuntado: Sequence[str] = (),
                       barrido_hecho: Optional[bool] = None) -> List[str]:
     """Por qué NO se puede afirmar que un nombre huérfano está muerto (lista vacía = nada en contra).
@@ -434,7 +448,8 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
                declarados: Optional[Dict[str, List[str]]] = None,
                en_uso: Optional[Dict[str, str]] = None,
                apuntados: Optional[Dict[str, List[str]]] = None,
-               barrido_hecho: Optional[bool] = None) -> Dict[str, List[Dict]]:
+               barrido_hecho: Optional[bool] = None,
+               comodines: Optional[Dict[str, List[str]]] = None) -> Dict[str, List[Dict]]:
     """Reparte los activos en BORRAR / ARREGLAR / REVISAR / MIGRADOS / OK / INACTIVOS.
 
     Devuelve además `inventariar`: IPs que no están en infra_conocida.json pero
@@ -452,11 +467,16 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
 
     `barrido_hecho`: si se barrieron puertos en un inventario ANTIGUO, que no lo
     dice activo por activo. Sin el dato se entiende que no se comprobaron.
+
+    `comodines`: {zona: [ips]} de las zonas que contestan a cualquier nombre. Uno sin
+    IP es un comodín colgante: el registro que sobra es `*.zona`, no cada nombre visto.
     """
+    sin_destino = {z.lower() for z, ips in (comodines or {}).items() if not ips}
     apuntados = apuntados if apuntados is not None else apuntados_por_otros(activos)
     borrar, arreglar, revisar, migrados, ok, inactivos = [], [], [], [], [], []
     propias = ips_propias_por_certificado(activos, dominios_propios)
     vivos = {a["host"] for a in activos if a.get("estado_web") in _WEB_VIVA}
+    propios = {str(d).lower().rstrip(".") for d in dominios_propios}
     for a in activos:
         host = a["host"]
         ip = " ".join(a.get("ips", []) + a.get("ipv6", []))
@@ -476,6 +496,13 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
 
         if a.get("cname_colgante"):
             destino = (a.get("cnames") or ["?"])[0].lower().rstrip(".")
+            zona_comodin = next((z for z in _zonas_de(host) if z in sin_destino), "")
+            if zona_comodin:
+                base["comodin"] = f"*.{zona_comodin}"
+                borrar.append(dict(base, motivo=f"CNAME colgante → {destino} por el comodín *.{zona_comodin} (contesta a cualquier "
+                                                "nombre y su destino no existe: riesgo de secuestro de subdominio)",
+                                   accion=f"borrar YA el registro *.{zona_comodin}; este nombre puede no tener registro propio"))
+                continue
             if any(destino == d or destino.endswith("." + d) for d in _DOMINIOS_NO_REGISTRABLES):
                 # El destino cuelga de un dominio del propio fabricante (lync.com,
                 # outlook.com…): nadie ajeno puede registrarlo. Es un registro
@@ -504,6 +531,15 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
                 "sin_registro_a": "existe en DNS pero sin A/AAAA (solo TXT/MX u otros): no es un activo web",
                 "sin_respuesta": "el resolver no contestó (timeout/SERVFAIL): repetir la comprobación",
             }.get(est, est or "no resuelve")))
+            continue
+        if not a.get("resuelve"):
+            destino = (a.get("cnames") or ["?"])[0].rstrip(".")
+            sin_dato = a.get("estado_dns") == "sin_respuesta"
+            revisar.append(dict(base, motivo=(
+                f"CNAME → {destino}: el DNS no contestó, no se sabe si funciona" if sin_dato else
+                f"CNAME → {destino}: el destino existe pero no tiene ninguna IP, así que el nombre no lleva a ningún sitio"),
+                accion=("repetir la comprobación" if sin_dato else
+                        "comprobar si el servicio sigue contratado; si no, retirar el registro")))
             continue
         todas_ips = a.get("ips", []) + a.get("ipv6", [])
         privadas = [ip for ip in todas_ips if _es_privada(ip)]
@@ -534,6 +570,8 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
             # Lo confirmado en uso no se discute aquí: _respetar_en_uso lo pasa a OK.
             dudas = [] if host in (en_uso or {}) else dudas_para_borrar(
                 a, declarados is not None, apuntados.get(host.lower(), ()), barrido_hecho)
+            if host.lower() in propios and host not in (en_uso or {}):
+                dudas.insert(0, "es el dominio principal, no un nombre suelto")
             if dudas:
                 revisar.append(dict(base, motivo=f"sin servicio web: {a.get('estado_web_detalle', '')}{sin_rastro}. "
                                                  "NO se propone borrar: " + "; ".join(dudas),
@@ -647,8 +685,16 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
                                + (f", AS{a['asn']}" if a.get("asn") else "") + ")",
                                "identificar la máquina; si es un servidor antiguo, apagar y borrar DNS"))
         if est_web == "sin_web" and not a.get("puertos_abiertos") and not a.get("tras_cdn"):
-            avisos.append(("resuelve pero no responde a nada (ni web ni otros puertos)",
-                           "comprobar si la máquina existe; si no, borrar DNS"))
+            # Un servidor de correo o una VPN no tienen web: sin haber mirado los
+            # puertos (o si otros los ven abiertos) no se puede hablar de borrar.
+            dudas = [d for d in dudas_para_borrar(a, True, apuntados.get(host.lower(), ()), barrido_hecho)]
+            if dudas or host.lower() in propios:
+                avisos.append(("no tiene web" + ("; " + "; ".join(dudas) if dudas else ""),
+                               "ver si presta otro servicio (correo, VPN, equipos)" if host.lower() not in propios
+                               else "confirmar que el dominio no debe tener web"))
+            else:
+                avisos.append(("resuelve pero no responde a nada (ni web ni otros puertos)",
+                               "comprobar si la máquina existe; si no, borrar DNS"))
         if est_web == "sin_contenido":
             avisos.append((f"{a.get('estado_web_detalle', '')} (¿aplicación retirada?)",
                            "confirmar si sigue en uso"))
@@ -660,7 +706,8 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
             # Redirección a otro dominio de la casa: una migración, no un
             # problema. Van aparte para no enterrar los dudosos de verdad.
             fila = dict(base, motivo=f"redirige a otro dominio propio ({a.get('estado_web_detalle', '')})",
-                        accion="borrable cuando termine la migración (mantener mientras haya enlaces, "
+                        accion="nada: es el dominio principal, conviene conservarlo" if host.lower() in propios else
+                               "borrable cuando termine la migración (mantener mientras haya enlaces, "
                                "QR o integraciones que usen el nombre antiguo)")
             if avisos:
                 fila["motivo"] += " · " + " · ".join(x[0] for x in avisos)
@@ -737,7 +784,8 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
              zone: Optional[DnsZone] = None, fuentes: Dict[str, List[str]] = None,
              infra_configurada: bool = False, dominios_propios: Sequence[str] = (),
              base: str = "", declarados: Optional[Dict[str, List[str]]] = None,
-             en_uso: Optional[Dict[str, str]] = None) -> Dict:
+             en_uso: Optional[Dict[str, str]] = None,
+             comodines: Optional[Dict[str, List[str]]] = None) -> Dict:
     """Construye el análisis de higiene DNS completo (dict serializable).
 
     `base`: inventario (JSON o carpeta de escaneo) contra el que comparar; si
@@ -749,7 +797,7 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
     # Los inventarios anteriores no dicen activo por activo si se miraron los puertos.
     barrido_hecho = bool(inventario.get("puertos_barridos"))
     acciones = clasificar(activos, infra_configurada, propios, declarados, en_uso,
-                          apuntados_por_otros(activos, zone), barrido_hecho)
+                          apuntados_por_otros(activos, zone), barrido_hecho, comodines)
     fecha_actual = (_fecha_de_ruta(os.path.basename(scan_dir or "")) or "").split(" ")[0]
     comparativa = comparar_con_anterior(activos, output_dir, domain, excluir_dir=scan_dir,
                                         fecha_actual=fecha_actual, base=base)

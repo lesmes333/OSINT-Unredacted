@@ -7,7 +7,7 @@ import time
 
 from . import estado, tiempos, ui
 from .utils import escribir_atomico
-from .argumentos import _limpio, _motivo
+from .argumentos import PeticionIncorrecta, _limpio, _motivo
 
 
 # Cómo dicen las fuentes que las cortó su propio tope de tiempo.
@@ -36,8 +36,11 @@ def _lista_vigilancia(args):
         return {}
     from . import vigilancia
     lista = vigilancia.cargar(args.vigilancia)
-    if args.vigilancia and not lista:
-        ui.warn(f"Lista de vigilancia no encontrada o vacía: {args.vigilancia}")
+    if args.vigilancia and vigilancia.vacia(lista):
+        # Se ha pedido esta lista: seguir sin ella dejaría sin mirar justo lo pedido.
+        raise PeticionIncorrecta(f"Lista de vigilancia: {lista.get('ilegible') or args.vigilancia + ' no existe o está vacía'}")
+    if lista.get("ilegible"):
+        ui.warn(f"La lista de vigilancia NO se usa, no se puede leer: {_limpio(lista['ilegible'])}")
     for d in lista.get("descartados") or []:
         ui.warn(f"Lista de vigilancia: elemento descartado por formato → {_limpio(d)}")
     return lista
@@ -181,7 +184,8 @@ def run_solo_vigilancia(args) -> int:
     lista = _lista_vigilancia(args)
     from . import vigilancia
     if vigilancia.vacia(lista):
-        ui.warn("No hay lista de vigilancia. Copia vigilancia.example.json a vigilancia.json y rellénala.")
+        if not lista.get("ilegible"):
+            ui.warn("No hay lista de vigilancia. Copia vigilancia.example.json a vigilancia.json y rellénala.")
         return 2
     fuentes = previo = None
     if args.fuentes or args.reintentar:

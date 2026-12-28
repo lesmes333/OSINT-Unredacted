@@ -4,9 +4,7 @@ import os
 import sys
 
 from . import ui
-from .utils import is_valid_domain, ocultar_secretos
-
-from .utils import get_logger
+from .utils import get_logger, is_valid_domain, leer_dominio, ocultar_secretos
 
 log = get_logger()
 
@@ -23,6 +21,32 @@ CODIGOS_SALIDA = """Códigos de salida:
 Con --diario: 0 sin novedades, 10 hay novedades, 20 sin novedades pero con algo sin comprobar."""
 
 
+FORMATOS = ("json", "csv", "md", "html")
+
+
+def _positivo(texto: str) -> int:
+    n = int(texto) if texto.strip().isdigit() else 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"tiene que ser un número entero mayor que cero, no «{texto}»")
+    return n
+
+
+def _formatos(texto: str) -> str:
+    pedidos = [f.strip().lower() for f in texto.split(",") if f.strip()]
+    malos = [f for f in pedidos if f not in FORMATOS]
+    if malos or not pedidos:
+        raise argparse.ArgumentTypeError(f"{', '.join(malos) or 'vacío'}: los formatos son {', '.join(FORMATOS)}")
+    return ",".join(pedidos)
+
+
+def _puertos(texto: str) -> str:
+    trozos = texto.replace(";", ",").replace(" ", ",").split(",")
+    malos = [t for t in trozos if t and not (t.isdigit() and 1 <= int(t) <= 65535)]
+    if malos:
+        raise argparse.ArgumentTypeError(f"{', '.join(malos)}: cada puerto es un número de 1 a 65535")
+    return ",".join(t for t in trozos if t)
+
+
 def _entero(nombre: str, defecto: int) -> int:
     """Variable de entorno numérica. Vacía o mal escrita vale el valor por defecto."""
     try:
@@ -37,7 +61,7 @@ def _entero(nombre: str, defecto: int) -> int:
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         prog="main.py",
-        description="Prototipo OSINT - reconocimiento pasivo de activos, tecnologías, CVEs y dark web.",
+        description="OSINT-Unredacted: reconocimiento pasivo de activos, tecnologías, CVEs y dark web.",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=CODIGOS_SALIDA,
     )
     p.add_argument("domain", nargs="?", help="Dominio a analizar (también admite -d).")
@@ -94,7 +118,7 @@ def parse_args(argv=None):
         help="Inventariar y clasificar el hosting SIN barrer puertos (solo DNS y ASN).",
     )
     p.add_argument(
-        "--extra-ports", default="",
+        "--extra-ports", default="", type=_puertos, metavar="LISTA",
         help="Puertos adicionales a barrer, separados por comas (ej: 7443,9999).",
     )
     p.add_argument(
@@ -217,9 +241,9 @@ def parse_args(argv=None):
     )
 
     p.add_argument("-o", "--output-dir", default="outputs", help="Carpeta de salida (def: outputs).")
-    p.add_argument("-t", "--threads", type=int, default=30, help="Hilos de concurrencia (def: 30).")
-    p.add_argument("--formats", default="json,csv,md,html", help="Formatos de informe: json,csv,md,html (def: todos).")
-    p.add_argument("--max-fp-urls", type=int, default=25, help="Máx. URLs a analizar en fingerprinting (def: 25).")
+    p.add_argument("-t", "--threads", type=_positivo, default=30, help="Hilos de concurrencia (def: 30).")
+    p.add_argument("--formats", type=_formatos, default="json,csv,md,html", help="Formatos de informe: json,csv,md,html (def: todos).")
+    p.add_argument("--max-fp-urls", type=_positivo, default=25, help="Máx. URLs a analizar en fingerprinting (def: 25).")
 
     g = p.add_mutually_exclusive_group()
     g.add_argument("-q", "--quiet", action="store_true", help="Salida mínima (solo avisos/errores).")
@@ -239,21 +263,21 @@ def collect_domains(args) -> list:
     domains = []
     for d in (args.domain, args.domain_opt):
         if d:
-            domains.append(d.strip().lower())
+            domains.append(leer_dominio(d))
     if args.file:
         try:
-            with open(args.file, encoding="utf-8") as fh:
+            with open(args.file, encoding="utf-8-sig") as fh:
                 for line in fh:
-                    line = line.strip().lower()
-                    if line and not line.startswith("#"):
-                        domains.append(line)
+                    line = line.split("#", 1)[0].strip()
+                    if line:
+                        domains.append(leer_dominio(line))
         except (OSError, UnicodeDecodeError) as e:
             raise PeticionIncorrecta(f"No se pudo leer {args.file}: {_motivo(e)}") from e
 
     # Modo interactivo si no se pasó ningún dominio y hay terminal
     if not domains and sys.stdin.isatty() and not args.yes:
         while True:
-            d = input("   ▶ Introduce el dominio a analizar (ej: google.com): ").strip().lower()
+            d = leer_dominio(input("   ▶ Introduce el dominio a analizar (ej: ejemplo.com): "))
             if d and is_valid_domain(d):
                 domains.append(d)
                 break
@@ -268,7 +292,7 @@ def collect_domains(args) -> list:
         if is_valid_domain(d):
             valid.append(d)
         else:
-            log.warning(f"[!] Dominio ignorado (formato inválido): {d}")
+            log.warning(f"[!] Dominio ignorado (formato inválido): {d or 'vacío'}")
     return valid
 
 

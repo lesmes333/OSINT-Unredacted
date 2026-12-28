@@ -72,11 +72,11 @@ def objetivo(programa: str, version: str, cache: Dict, hoy: Optional[str] = None
     hoy = hoy or dt.date.today().isoformat()
     vivas = [r for r in (cache.get(f) or {}).get("ramas") or []
              if r.get("latest") and (r.get("eol") is False or str(r.get("eol") or "") > hoy)]
+    propia = [r for r in vivas if _num(version)[:len(_num(r["cycle"]))] == _num(r["cycle"])]
     if f == "nginx":            # las ramas impares son las de desarrollo
         vivas = [r for r in vivas if len(_num(r["cycle"])) > 1 and _num(r["cycle"])[1] % 2 == 0]
     if not vivas:
         return ""
-    misma = [r for r in vivas if _num(version)[:len(_num(r["cycle"]))] == _num(r["cycle"])]
-    mejor = str((misma or [max(vivas, key=lambda r: _num(r["cycle"]))])[0]["latest"])
-    # Una versión completa que ya es la última no tiene nada a lo que subir.
-    return "" if len(_num(version)) >= len(_num(mejor)) and _num(version) >= _num(mejor) else mejor
+    mejor = str((propia or [max(vivas, key=lambda r: _num(r["cycle"]))])[0]["latest"])
+    # La que ya es la última no tiene nada a lo que subir, y nunca se propone una más vieja.
+    return "" if _num(version) >= _num(mejor) else mejor

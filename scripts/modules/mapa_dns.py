@@ -113,6 +113,8 @@ def certificado(a: Dict) -> Dict:
 _REVISAR = (
     # Nombres sin servicio web que no se proponen para borrar: primero qué pasa y
     # después cada duda que lo impide.
+    ("es el dominio principal", "Es el dominio principal, así que no se propone quitarlo"),
+    ("no tiene web", "No tiene página web"),
     ("no se propone borrar", "El servidor no tiene ninguna web para este nombre, pero no hay certeza de que esté muerto"),
     ("tiene otros puertos abiertos (", "La máquina tiene abiertos otros puertos: puede ser una VPN u otro servicio que no es una web"),
     ("otras fuentes ven puertos abiertos", "Desde fuera se ha visto otro puerto abierto en esa máquina: puede ser una VPN u otro servicio que no es una web"),
@@ -125,6 +127,8 @@ _REVISAR = (
     ("el código lo menciona", "Está en la lista de dominios del código pero el balanceador no lo sirve: alta o baja a medias"),
     ("el nombre sugiere", "Por el nombre parece de pruebas, pero está publicado en el balanceador de producción (o al revés)"),
     ("fuera de la infraestructura conocida", "Apunta a una máquina que no está en nuestro inventario"),
+    ("no tiene ninguna ip", "Es un alias de otro nombre que hoy no lleva a ninguna máquina"),
+    ("el dns no contestó", "No se pudo comprobar: el DNS no contestó a tiempo"),
     ("no responde a nada", "Existe en el DNS pero la máquina no contesta"),
     ("servicio de terceros", "Depende de un proveedor externo y no responde como debería"),
     ("dominio ajeno", "Redirige a un dominio que no es nuestro"),
@@ -151,6 +155,10 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
     if cat == "borrar":
         if a.get("cname_colgante") or "cname colgante" in m:
             destino = (a.get("cnames") or ["?"])[0].rstrip(".")
+            if x.get("comodin"):
+                return ("BORRAR", f"El DNS contesta a cualquier nombre con un comodín ({x['comodin']}) que apunta a un servicio que ya no "
+                        f"existe ({destino}). Peligro: otra persona podría registrarlo y publicar webs con nuestro nombre.",
+                        f"Borrar cuanto antes el registro {x['comodin']}: uno solo quita todos los nombres que dependen de él.", "URGENTE")
             if "riesgo de secuestro" in m and "sin riesgo" not in m:
                 return ("BORRAR", f"Apunta a un servicio externo que ya no existe ({destino}). Peligro: otra persona "
                         "podría registrarlo y publicar una web con nuestro nombre.",
@@ -202,7 +210,8 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
     if cat == "migrados":
         destino = re.search(r"\((https?://[^)]+)\)", motivo)
         return ("MIGRADO", "Redirige al dominio nuevo" + (f" ({destino.group(1)})." if destino else "."),
-                "Nada por ahora. Borrar cuando termine la migración.", "")
+                "Nada: es el dominio principal, conviene conservarlo." if "dominio principal" in (x.get("accion") or "")
+                else "Nada por ahora. Borrar cuando termine la migración.", "")
 
     # ok
     if "no productivo apagado" in m:
@@ -335,7 +344,8 @@ def limpieza(codigo: str, x: Dict, a: Dict) -> str:
         return LIMPIEZA[1]
     if x.get("www_de"):
         return LIMPIEZA[2]
-    if codigo == "REVISAR" and (a.get("estado_web") in ("sin_backend", "sitio_por_defecto") or "no responde a nada" in m):
+    if codigo == "REVISAR" and (a.get("estado_web") in ("sin_backend", "sitio_por_defecto") or "no responde a nada" in m
+                                or "no tiene ninguna ip" in m) and "es el dominio principal" not in m:
         return LIMPIEZA[3]
     return ""
 
@@ -355,6 +365,8 @@ def antes_de_quitar(que: str, x: Dict, a: Dict) -> str:
                 "y al borrarlo se cortarían.")
     if a.get("estado_web") == "sin_backend":
         return "Preguntar si se está dando de alta. Si sobra, quitarlo también del código."
+    if a.get("estado_dns") == "cname_sin_ip":
+        return "Mirar si el servicio al que apunta sigue contratado."
     return "Mirar si la máquina existe todavía y para qué era."
 
 

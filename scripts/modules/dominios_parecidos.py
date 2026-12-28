@@ -111,6 +111,11 @@ def variantes(dominio: str, palabras: Iterable[str] = (), propios: Iterable[str]
     nombre, fin = separar(dominio)
     if not nombre or not fin:
         return []
+    if nombre.startswith("xn--"):       # se varía el nombre que se lee (españa), no su codificación
+        try:
+            nombre = nombre.encode("ascii").decode("idna")
+        except UnicodeError:
+            pass
     fuera = {".".join(separar(p)) for p in (*propios, dominio)}
     vistas: Set[str] = set()
     out: List[Dict] = []

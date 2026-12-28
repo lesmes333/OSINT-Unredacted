@@ -128,7 +128,10 @@ def anteriores(output_dir: str, dominio: str, hoy: str) -> List[Dict]:
     rutas = glob.glob(os.path.join(output_dir, "diario_*", f"{slug}_diario_*.json"))
     rutas += [r for r in glob.glob(os.path.join(output_dir, f"{slug}_*", f"{slug}_activos_*.json"))
               if "inventario" not in os.path.basename(r)]
-    rutas.sort(key=os.path.getmtime, reverse=True)
+    # Las de hoy fuera ANTES de cortar: con una pasada cada hora, a mediodía ya no quedaba
+    # ninguna de otro día con la que comparar y dejaba de avisar.
+    dia = "-".join(reversed(hoy.split("-")))
+    rutas = sorted((r for r in rutas if dia not in os.path.basename(os.path.dirname(r))), key=os.path.getmtime, reverse=True)
     out = []
     for ruta in rutas[:12]:
         try:
@@ -282,7 +285,9 @@ def ejecutar(dominios: List[str], output_dir: str, lista: Dict = None, usar_tor:
     equipos = {d: ds.check_hudson_rock(d) for d in dominios}
 
     vig = {"status": "sin_lista"}
-    if lista and not vigilancia.vacia(lista):
+    if (lista or {}).get("ilegible"):
+        vig = {"status": "error", "message": f"no se puede leer: {lista['ilegible']}"}
+    elif lista and not vigilancia.vacia(lista):
         log.info("[diario] Lista de vigilancia…")
         try:
             vig = vigilancia.anotar(vigilancia.ejecutar(lista, usar_tor=usar_tor, cache_dir=output_dir, rapido=True),

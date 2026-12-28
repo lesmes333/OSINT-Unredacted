@@ -223,6 +223,7 @@ class ExposureMonitor:
         self.dehashed_email = os.getenv("DEHASHED_EMAIL", "")   # ya no se usa (API v2)
         self.dehashed_balance = None
         self.dehashed_total   = 0
+        self.dehashed_parcial = self.leakcheck_parcial = ""
         self._tor_up        = _tor_available()
 
     # ============================================================
@@ -281,7 +282,10 @@ class ExposureMonitor:
             data = r.json()
             if not data.get("success"):
                 return [{"error": "api", "message": f"LeakCheck: {str(data.get('error') or 'respuesta sin éxito')[:80]}"}]
-            for entry in data.get("result", []):
+            total, leidos = data.get("found"), len(data.get("result") or [])
+            if isinstance(total, int) and total > leidos:
+                self.leakcheck_parcial = f"LeakCheck tiene {total} registros y ha entregado {leidos}"
+            for entry in data.get("result") or []:
                 results.append({
                     "email":    entry.get("email", ""),
                     "username": entry.get("username", ""),
@@ -353,6 +357,9 @@ class ExposureMonitor:
             data = r.json() or {}
             self.dehashed_balance = data.get("balance")
             self.dehashed_total   = data.get("total", 0)
+            leidos = len(data.get("entries") or [])
+            if isinstance(self.dehashed_total, int) and self.dehashed_total > leidos:
+                self.dehashed_parcial = f"Dehashed tiene {self.dehashed_total} registros y se han leído los {leidos} primeros"
             for entry in data.get("entries", []) or []:
                 results.append({
                     "email":    _flat(entry.get("email")),
@@ -463,10 +470,12 @@ class ExposureMonitor:
         dehashed_results = self._dehashed_domain()
         dehashed_error = getattr(self, "dehashed_error", "")
 
-        def _de_pago(clave: str, variable: str, error: str) -> Dict:
+        def _de_pago(clave: str, variable: str, error: str, parcial: str = "") -> Dict:
             if not clave:
                 return estado.consulta(estado.NO_CONFIGURADO, f"falta {variable}")
-            return estado.consulta(estado.NO_COMPROBADO, error) if error else estado.consulta(estado.OK)
+            if error:
+                return estado.consulta(estado.NO_COMPROBADO, error)
+            return estado.consulta(estado.PARCIAL, parcial) if parcial else estado.consulta(estado.OK)
 
         hibp = hibp_dom["consulta"]
         if self.hibp_key and not hibp_ok:
@@ -482,8 +491,10 @@ class ExposureMonitor:
             "fuentes": {
                 "xposedornot_dominio": domain_breaches["consulta"],
                 "hibp":      hibp,
-                "leakcheck": _de_pago(self.leakcheck_key, "LEAKCHECK_API_KEY", leakcheck_error.get("message", "")),
-                "dehashed":  _de_pago(self.dehashed_key, "DEHASHED_API_KEY", dehashed_error),
+                "leakcheck": _de_pago(self.leakcheck_key, "LEAKCHECK_API_KEY", leakcheck_error.get("message", ""),
+                                      getattr(self, "leakcheck_parcial", "")),
+                "dehashed":  _de_pago(self.dehashed_key, "DEHASHED_API_KEY", dehashed_error,
+                                      getattr(self, "dehashed_parcial", "")),
             },
         }
         self._contar_correos(out, self.domain)

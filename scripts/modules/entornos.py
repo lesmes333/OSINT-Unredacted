@@ -197,6 +197,11 @@ _ENV_PEGADAS = ("dev", "devel", "develop", "test", "testing", "staging",
                 "preprod", "prod", "demo", "sandbox", "stg", "uat", "qa")
 
 
+# Palabras corrientes que contienen una marca y no hablan de ningún entorno.
+_NO_SON_PRUEBAS = ("testimon", "testament", "testigo", "contest", "latest", "protest", "attest", "detest", "greatest",
+                   "fastest", "democra", "demogra", "demolic", "demostra", "producto", "product", "reprod")
+
+
 def classify_environment(host: str, domain: str) -> Dict:
     """Deduce el entorno de un host por su nombre y si es infraestructura interna.
 
@@ -204,7 +209,9 @@ def classify_environment(host: str, domain: str) -> Dict:
     'produccion' (un nombre sin marcas suele ser público y productivo) y se dice en
     `supuesto`. Un nombre de red interna sin más marcas se queda en "": sin determinar.
     """
-    sub = host[: -(len(domain) + 1)] if host.endswith("." + domain) else host
+    # El dominio raíz no tiene etiqueta propia: `mi-demo.com` o `ejemplo.dev` no son
+    # entornos de pruebas porque su nombre o su terminación lo parezcan.
+    sub = "" if host == domain else host[: -(len(domain) + 1)] if host.endswith("." + domain) else host
     low = sub.lower()
     # Trocear en etiquetas y, dentro de cada etiqueta, en palabras alfanuméricas
     # (k8stest → ['k8stest']; se comprueba también por contención).
@@ -219,7 +226,8 @@ def classify_environment(host: str, domain: str) -> Dict:
             # prefijo solo las de 4+ letras, porque "dev" delante cazaría
             # `device` y "qa"/"stg" delante casi cualquier cosa.
             pegada = marca in _ENV_PEGADAS and any(
-                l != marca and (l.endswith(marca) or (len(marca) >= 4 and l.startswith(marca)))
+                l != marca and not l.startswith(_NO_SON_PRUEBAS)
+                and (l.endswith(marca) or (len(marca) >= 4 and l.startswith(marca)))
                 for l in labels_base)
             if exacta or pegada:
                 detected, entorno = marca, nombre_entorno

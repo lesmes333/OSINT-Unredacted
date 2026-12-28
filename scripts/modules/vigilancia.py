@@ -45,7 +45,7 @@ import requests
 
 from . import estado, pastes
 from .ioc_extractor import CLAVE_OCULTA, TEXTO_OCULTO, extract_iocs, ocultar_credenciales
-from .utils import get_logger, motivo_de_red, ocultar_secretos, run_parallel
+from .utils import get_logger, is_valid_domain, leer_dominio, motivo_de_red, ocultar_secretos, run_parallel
 from .vigilancia_cache import (  # noqa: F401 (también se usan desde aquí)
     Cache,
 )
@@ -92,7 +92,7 @@ def ruta_lista(ruta: str = None) -> str:
 
 
 def cargar(ruta: str = None) -> Dict:
-    """Lee la lista de vigilancia. Devuelve {} si no existe o no es válida.
+    """Lee la lista de vigilancia. Devuelve {} si no existe y {"ilegible": motivo} si no se entiende.
 
     Formato (todas las claves opcionales, ver `vigilancia.example.json`):
         {"nombre": "…", "desde": "AAAA-MM-DD",
@@ -111,11 +111,13 @@ def cargar(ruta: str = None) -> Dict:
     if not os.path.isfile(ruta):
         return {}
     try:
-        with open(ruta, encoding="utf-8") as fh:
+        with open(ruta, encoding="utf-8-sig") as fh:
             crudo = json.load(fh)
+        if not isinstance(crudo, dict):
+            raise ValueError("tiene que ser un objeto JSON, como vigilancia.example.json")
     except (OSError, ValueError) as e:
         log.warning("   [!] Lista de vigilancia %s ilegible: %s", ruta, e)
-        return {}
+        return {"ilegible": f"{ruta}: {ocultar_secretos(e)[:120]}"}      # no es lo mismo que no tener lista
     return normalizar(crudo)
 
 
@@ -167,11 +169,14 @@ def normalizar(crudo: Dict) -> Dict:
                 v = v.lower()
                 ok = bool(re.fullmatch(r"[0-9a-f]{32}", v))
             elif tipo == "dominios":
-                v = v.lower()
+                v = leer_dominio(v.lstrip("@"))
+                ok = is_valid_domain(v)
             elif len(v) < 3:
                 ok = False      # dos letras casan con cualquier cosa
             if not ok:
                 lista["descartados"].append(f"{tipo}: {tapado}")
+                continue
+            if v.lower() in vistos:
                 continue
             vistos.add(v.lower())
             limpios.append(v)
@@ -226,6 +231,8 @@ _RE_SIN_RESULTADOS = re.compile(
 def es_eco(extracto: str, termino: str) -> bool:
     """True si el extracto es la página repitiendo lo que buscamos: «Resultados
     para X», «No se encontró X», o un texto que no contiene nada más que X."""
+    if re.search(re.escape(termino) + r"[:;|][^\s:;|]{4,}", extracto or "", re.IGNORECASE):
+        return False        # «correo:contraseña»: aunque no haya nada más escrito, es justo lo que se busca
     resto = re.sub(re.escape(termino), " ", extracto or "", flags=re.IGNORECASE)
     resto = re.sub(r"[\W_]+", " ", resto).strip()
     if len(resto) < 12:
@@ -1107,11 +1114,14 @@ def fuente_leaksites(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[
     fallidos = rec["intentados"] - leidos
     motivos = [x for x in (f"{sin_mirar} sitio(s) sin mirar por tiempo (irán los primeros la próxima vez)" if sin_mirar else "",
                            f"{fallidos} no respondieron, están protegidos o no se pudieron leer" if fallidos else "") if x]
-    return hits, _estado(nombre, valores if leidos else [], [] if leidos else valores,
-                         ("parcial" if sin_mirar else "ok") if leidos else "error",
-                         "; ".join(motivos) if leidos else "ningún sitio respondió", len(hits),
-                         detalle=f"sitios: {ds.texto_cobertura_leaksites(rec)}; solo la página donde publica cada uno",
-                         no_aplica=no_aplica, hechas=leidos, previstas=rec["total"])
+    est = _estado(nombre, valores if leidos else [], [] if leidos else valores,
+                  ("parcial" if sin_mirar else "ok") if leidos else "error",
+                  "; ".join(motivos) if leidos else "ningún sitio respondió", len(hits),
+                  detalle=f"sitios: {ds.texto_cobertura_leaksites(rec)}; solo la página donde publica cada uno",
+                  no_aplica=no_aplica, hechas=leidos, previstas=rec["total"])
+    # Cada pasada mira unos sitios distintos: lo hallado en los que hoy no tocaban sigue valiendo.
+    est["fuentes_leidas"] = sorted({f"leaksite:{p['sitio']['group']}" for p in rec["paginas"] if p["estado"] != "bloqueada"})
+    return hits, est
 
 
 def fuente_telegram(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List[Dict], Dict]:
@@ -1171,11 +1181,13 @@ def fuente_telegram(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[L
                 for n in res.get("nombres_coincidentes") or []:
                     item = por_valor.get(str(n.get("termino", "")).lower())
                     if item:
+                        # «juanp» dentro de «juanpablo_news» es casualidad: se anota, pero no alarma.
+                        dudoso = {"verificado": False} if tg._canal_dudoso(f"{n['canal']} {n.get('titulo') or ''}", item["valor"]) else {}
                         hits.append(_hit(item, "telegram", f"telegram/{n['canal']}",
                                          f"{n.get('tipo', 'canal')} de Telegram llamado «{n.get('titulo') or n['canal']}» "
                                          f"(@{n['canal']}, {n.get('participantes') or '?'} miembros): el nombre contiene "
                                          f"{item['valor']}", propios, url=f"https://t.me/{n['canal']}",
-                                         nota="coincidencia por NOMBRE del canal, no por un mensaje"))
+                                         nota="coincidencia por NOMBRE del canal, no por un mensaje", **dudoso))
                 hechos = res.get("terminos_completados") or []
                 pend = [t for t in terminos if t not in hechos]
                 rec = res.get("recientes") or {}
@@ -1557,7 +1569,8 @@ def fusionar(previo: Dict, parcial: Dict, fuentes: List[str], items: List[Dict],
             return False
         c = nuevas.get(capa)
         return (capa not in fuentes or c is None or c.get("estado") in ("error", "omitida")
-                or t in sin_contestar[capa] or h.get("fuente") in (c.get("fuentes_caidas") or []))
+                or t in sin_contestar[capa] or h.get("fuente") in (c.get("fuentes_caidas") or [])
+                or "fuentes_leidas" in c and h.get("fuente") not in c["fuentes_leidas"])
 
     ya = {h["id"] for h in parcial.get("coincidencias") or []} | {h["id"] for h in parcial.get("revisadas") or []}
     viejas = [dict(h) for h in previo.get("coincidencias") or [] if _vale(h) and h.get("id") not in ya]

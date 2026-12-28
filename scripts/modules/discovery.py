@@ -1148,6 +1148,12 @@ class PassiveDiscovery:
                 return True
         return None if dudoso else False
 
+    def _historicos_bajo_comodin(self) -> Set[str]:
+        """Conocidos de otros días que hoy no salen, pero cuya zona contesta a todo."""
+        return {f for f in self.historico if f != self.domain and f not in self.subdomains
+                and f not in self._sin_respuesta
+                and self._bajo_comodin(f, Resolucion(NO_EXISTE)) is not False}
+
     def _known_labels(self) -> Set[str]:
         """Parte izquierda (sin el dominio) de todos los nombres ya conocidos."""
         cola = "." + self.domain
@@ -1664,8 +1670,9 @@ class PassiveDiscovery:
     def _registro_por_rdap(self, motivo: str) -> Dict:
         """El WHOIS usa el puerto 43, que muchas redes cierran. RDAP da lo mismo por HTTPS."""
         from . import rdap
+        from .dominios_parecidos import separar
         try:
-            return {"consulta": estado.consulta(estado.OK), "fuente": "RDAP", **rdap.consultar(self.domain)}
+            return {"consulta": estado.consulta(estado.OK), "fuente": "RDAP", **rdap.consultar(".".join(separar(self.domain)))}
         except Exception as e:  # noqa: BLE001
             causa = f"WHOIS: {motivo}; RDAP: {motivo_de_red(e)}"
             log.debug(f"    [!] {causa}")
@@ -1780,9 +1787,7 @@ class PassiveDiscovery:
         self.query_dns_records()
         # Un nombre conocido que hoy no sale pero cuya zona tiene comodín no se ha dado de
         # baja: contesta igual que cualquier inventado y no se puede distinguir.
-        dudosos = {f for f in self.historico if f != self.domain and f not in self.subdomains
-                   and f not in self._sin_respuesta
-                   and self._bajo_comodin(f, Resolucion(NO_EXISTE)) is not False}
+        dudosos = self._historicos_bajo_comodin()
         return {
             "consulta": estado.consulta(estado.PARCIAL, "; ".join(
                 [motivo, *(f"{f}: {m}" for f, m in sorted(self.source_status.items()))])),
@@ -1869,7 +1874,8 @@ class PassiveDiscovery:
             "github_org_sin_resolver": list(self.codigo_sin_resolver),
             "github_org_sin_comprobar": list(self.codigo_sin_comprobar),
             # Vistos en otros escaneos y sin respuesta del DNS hoy: no son bajas.
-            "historico_sin_comprobar": sorted((set(self.historico) & self._sin_respuesta) - self.subdomains),
+            "historico_sin_comprobar": sorted(((set(self.historico) & self._sin_respuesta)
+                                               | self._historicos_bajo_comodin()) - self.subdomains),
             "certificados_ct": self.certificados_ct,
             "correo_dns": correo,
             "dns_records": self.dns_records,

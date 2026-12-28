@@ -74,7 +74,7 @@ Opciones más usadas (la lista entera, en `python main.py -h`):
 
 | Opción | Para qué |
 |---|---|
-| `--all`, `--fingerprint`, `--darkweb`, `--tor`, `--pivot`, `--browser` | Qué fases se ejecutan. `--fingerprint` y `--darkweb` tienen su contrario (`--no-...`) |
+| `--all`, `--fingerprint`, `--darkweb`, `--tor`, `--pivot`, `--browser` | Qué fases se ejecutan. `--fingerprint` y `--darkweb` tienen su contrario (`--no-...`), que también vale junto a `--all`: todo menos eso |
 | `--port-profile` | `rapido` (5 puertos), `estandar` (79, por defecto) o `completo` (104). `--extra-ports 7443,9999` añade; `--no-portscan` no barre |
 | `--zona`, `--infra` | Zona DNS e infraestructura propia, si no están en su sitio habitual |
 | `--socradar`, `--socradar-credits` | SOCRadar; la segunda permite gastar créditos |
@@ -82,7 +82,7 @@ Opciones más usadas (la lista entera, en `python main.py -h`):
 | `--solo-vigilancia`, `--fuentes`, `--reintentar`, `--no-vigilancia` | Lista de vigilancia |
 | `--diario`, `--emails-file` | Pasada diaria y comprobación de correos |
 | `--reanudar CARPETA` | Escribe el informe de un escaneo que se cortó, con lo que ya había recogido (hasta 24 horas después). No repite fases |
-| `--formats`, `-o`, `-q`, `-v` | Formatos de informe, carpeta de salida y nivel de detalle |
+| `--formats`, `-o`, `-q`, `-v` | Formatos de informe (`json`, `csv`, `md`, `html`), carpeta de salida y nivel de detalle |
 
 **Códigos de salida**
 
@@ -94,6 +94,9 @@ Opciones más usadas (la lista entera, en `python main.py -h`):
 | 3 | No se ha empezado: falta disco, dependencias o salida a internet, el DNS de la red miente o ningún dominio existe |
 | 4 | No se ha empezado: hay otra ejecución en marcha sobre la misma carpeta |
 | 130 | Interrumpido con Ctrl+C |
+
+El dominio se puede pegar como venga (`https://ejemplo.com/ruta`, `*.ejemplo.com`, con eñes). Las listas (`targets.txt`,
+`vigilancia.json`, `infra_conocida.json`, `dns_zones/`) se leen de la carpeta desde la que se lanza: en un cron, primero `cd`.
 
 Una fuente que no contesta no cambia el código: sale en el informe como «sin comprobar». `--diario` usa además 10 y 20
 (ver [Pasada diaria](#pasada-diaria)).
@@ -419,7 +422,7 @@ Sale con **0** si no hay novedades, **10** si las hay y **20** si no las hay per
 python main.py --emails-file cuentas.csv --fecha-corte 15/01/2026 --tor
 ```
 
-Admite un CSV o un correo por línea. Por cada uno dice si está comprometido, por qué (equipo infectado, credencial publicada
+Admite un CSV o un correo por línea; de un CSV solo se queda con el correo y los datos de la cuenta, nunca con contraseñas. Por cada uno dice si está comprometido, por qué (equipo infectado, credencial publicada
 o brecha de un tercero), desde cuándo y si es anterior a la fecha de corte. «Sin concluir» no es «limpio»: alguna fuente no
 contestó para ese correo. Escribe `outputs/correos_<fecha>/`.
 

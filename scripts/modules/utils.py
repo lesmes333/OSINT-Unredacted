@@ -215,7 +215,7 @@ def run_named_parallel(tasks: dict, max_workers: int = 13,
 # ============================================================
 # VALIDACIÓN / NORMALIZACIÓN DE DOMINIOS
 # ============================================================
-_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$")
+_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9-]{2,59})$")
 
 
 def is_valid_domain(domain: str) -> bool:
@@ -223,6 +223,32 @@ def is_valid_domain(domain: str) -> bool:
     if not domain or len(domain) > 253:
         return False
     return _DOMAIN_RE.match(domain) is not None
+
+
+def celda_csv(valor):
+    """Un texto que empiece por =, +, - o @ se convierte en fórmula al abrir el CSV en Excel, y parte de
+    lo que sale en los informes (rDNS, títulos, versiones) lo escribe quien administra la otra máquina."""
+    if isinstance(valor, str) and re.match(r"[=+@\t\r]|-(?=\S)", valor) and not re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", valor):
+        return "'" + valor
+    return valor
+
+
+def leer_dominio(texto: str) -> str:
+    """El dominio de lo que alguien escribe o pega: «https://Ejemplo.com/ruta», «ejemplo.com.»,
+    «*.ejemplo.com» o «ñandú.es» (que en el DNS es xn--…). Si no lo entiende, lo deja como estaba."""
+    t = str(texto or "").strip().strip("\ufeff\"'<>").strip().lower()
+    esquema = re.match(r"^[a-z][a-z0-9+.-]*://", t)
+    if esquema:
+        t = re.split(r"[/?#]", t[esquema.end():], maxsplit=1)[0].rsplit("@", 1)[-1]
+    t = re.sub(r":\d+$", "", t.split("/", 1)[0])
+    t = t.removeprefix("*.").rstrip(".")
+    if not t.isascii():
+        try:
+            import idna
+            t = idna.encode(t, uts46=True).decode("ascii")
+        except (ImportError, UnicodeError):       # IDNAError es un UnicodeError
+            pass
+    return t
 
 
 def clean_subdomain(sub: str, base_domain: str) -> Optional[str]:

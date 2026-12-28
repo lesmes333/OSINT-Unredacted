@@ -306,7 +306,7 @@ class TestNvdLenta(ConCarpeta):
             reloj[0] += coste
             m = types.SimpleNamespace(criteria=kw["cpeName"], vulnerable=True)
             return [types.SimpleNamespace(
-                id=f"CVE-2025-000{len(llamadas)}", score=["V31", 7.5, ""], published="2025-01-01T00:00:00",
+                id=f"CVE-2025-000{kw['cpeName'].split(':')[4][-1]}", score=["V31", 7.5, ""], published="2025-01-01T00:00:00",
                 descriptions=[types.SimpleNamespace(lang="en", value="x")],
                 configurations=[types.SimpleNamespace(nodes=[types.SimpleNamespace(cpeMatch=[m])])])]
 

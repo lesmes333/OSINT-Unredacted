@@ -50,7 +50,7 @@ sys.path.insert(0, RAIZ)
 
 from scripts.modules import enlaces, estado, hosting, informe_unico, nmap_import  # noqa: E402
 from scripts.modules.report_util import cifra  # noqa: E402
-from scripts.modules.utils import escribir_atomico  # noqa: E402
+from scripts.modules.utils import celda_csv, escribir_atomico  # noqa: E402
 
 # «SIN EVALUAR» va por delante de BAJO: no saber no es lo mismo que estar bien.
 ORDEN_RIESGO = {"CRÍTICO": 0, "CRITICO": 0, "ALTO": 1, "MEDIO": 2, "SIN EVALUAR": 2.5, "BAJO": 3, "": 4}
@@ -626,7 +626,7 @@ def contraste_externo(mapa: Dict[str, dict]) -> List[dict]:
 
 def _guardar_csv(ruta: str, filas: List[list]) -> None:
     memoria = io.StringIO(newline="")
-    csv.writer(memoria, delimiter=";").writerows(filas)
+    csv.writer(memoria, delimiter=";").writerows([celda_csv(c) for c in f] for f in filas)
     escribir_atomico(ruta, memoria.getvalue().encode("utf-8"))
 
 
@@ -695,6 +695,11 @@ def _numerador():
     return siguiente
 
 
+def _md(x) -> str:
+    """Texto ajeno dentro de una tabla: ni parte la fila ni mete HTML."""
+    return " ".join(str(x).split()).replace("|", "\\|").replace("<", "&lt;").replace("`", "'")
+
+
 def escribir_md(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: dict,
                 fecha: str) -> None:
     L: List[str] = []
@@ -733,7 +738,7 @@ def escribir_md(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: dic
         L.append("|---|---|---|---|---|---|---|---|")
         for a in lista:
             ip_txt = " ".join(a["ips"]) if a["ips"] else "—"
-            ubic = a["region"] or a["rdns"] or a["as_name"][:40] or "—"
+            ubic = _md(a["region"] or a["rdns"] or a["as_name"][:40] or "—")
             tcp = fmt_puertos(puertos_activo(a, mapa, "tcp")) or "—"
             udp = fmt_puertos(puertos_activo(a, mapa, "udp")) or "—"
             L.append(f"| `{a['fqdn']}` | {a['dominio']} | {ETIQUETA_ENTORNO.get(a['entorno'],'—')} "
@@ -745,8 +750,8 @@ def escribir_md(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: dic
     for ip in propias:
         e = mapa[ip]
         L.append(f"\n### {ip} — {e['proveedor']}\n")
-        L.append(f"- **rDNS:** `{e['rdns'] or '—'}` · **ASN:** {e['asn'] or '—'} "
-                 f"({e['as_name'] or '—'}) · **Región:** {e['region'] or '—'}")
+        L.append(f"- **rDNS:** `{_md(e['rdns'] or '—')}` · **ASN:** {e['asn'] or '—'} "
+                 f"({_md(e['as_name'] or '—')}) · **Región:** {e['region'] or '—'}")
         L.append(f"- **Criticidad:** {e['criticidad']} · **Estado:** {estado_maquina(e)}")
         L.append(f"- **Nombres que sirve ({len(e['fqdns'])}):** " +
                  ", ".join(f"`{f}`" for f in e["fqdns"]))
@@ -757,8 +762,8 @@ def escribir_md(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: dic
         L.append("|---|---:|---|---|---|---|---|")
         for p in e["tcp"] + e["udp"]:
             L.append(f"| {p['proto'].upper()} | {p['puerto']} | {p['estado']} "
-                     f"| {p.get('servicio') or '—'} | {nmap_import.resumen_servicio(p)} "
-                     f"| {p['criticidad']} | {p['motivo']}"
+                     f"| {_md(p.get('servicio') or '—')} | {_md(nmap_import.resumen_servicio(p))} "
+                     f"| {p['criticidad']} | {_md(p['motivo'])}"
                      + (f" (visto el {p['visto_el']}, no comprobado hoy)" if p.get("visto_el") else "") + " |")
 
     externo = contraste_externo(mapa)

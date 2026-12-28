@@ -307,7 +307,7 @@ def leer_xml(ruta: str, destino: Dict[str, dict]) -> str:
         return "no es una salida de nmap"
     sondeados = _rangos_sondeados(raiz)
     for host in raiz.iter("host"):
-        ips = [a.get("addr") for a in host.iter("address") if a.get("addrtype") == "ipv4"]
+        ips = [a.get("addr") for tipo in ("ipv4", "ipv6") for a in host.iter("address") if a.get("addrtype") == tipo]
         if not ips:
             continue
         ip = ips[0]

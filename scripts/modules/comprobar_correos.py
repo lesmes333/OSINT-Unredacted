@@ -39,7 +39,7 @@ from urllib.parse import quote
 
 import requests
 
-from .utils import escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
+from .utils import celda_csv, escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
 from . import estado, rotacion, vigilancia as vig
 from .personas import espera_429
 
@@ -63,9 +63,13 @@ _RE_CORREO = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 # ============================================================
 # Entrada
 # ============================================================
+COLUMNAS = ("grupo", "nombre", "nombre_en_panel", "id_usuario", "id_cliente", "alta", "fecha_alta")
+
+
 def leer_fichero(ruta: str) -> List[Dict]:
     """Lee los correos de un CSV (`;` o `,`, con o sin cabecera) o de un fichero
-    de texto con uno por línea. Conserva el resto de columnas como contexto."""
+    de texto con uno por línea. De las demás columnas solo se queda las de COLUMNAS: las otras
+    pueden traer contraseñas y acabarían en el informe."""
     with open(ruta, "rb") as fh:
         crudo = fh.read()
     # Excel guarda en UTF-8, en UTF-16 («texto Unicode») o en la página de Windows.
@@ -80,9 +84,10 @@ def leer_fichero(ruta: str) -> List[Dict]:
     if not lineas:
         return []
     sep = max(";,\t", key=lambda s: lineas[0].count(s))
-    filas = list(csv.reader(lineas, delimiter=sep)) if lineas[0].count(sep) else [[l.strip()] for l in lineas]
+    filas = list(csv.reader(lineas, delimiter=sep)) if lineas[0].count(sep) else [[l.strip().strip("\"'")] for l in lineas]
     cabecera = None
-    if not any(_RE_CORREO.match(c.strip()) for c in filas[0]):
+    # Una primera fila con arroba es un correo mal escrito, no una cabecera: si no, desaparecía sin avisar.
+    if not any("@" in c for c in filas[0]):
         cabecera = [c.strip().lower() for c in filas[0]]
         filas = filas[1:]
     out, vistos, sin_correo = [], set(), 0
@@ -98,7 +103,7 @@ def leer_fichero(ruta: str) -> List[Dict]:
         fila = {"correo": correo}
         if cabecera:
             for nombre, valor in zip(cabecera, celdas):
-                if valor.lower() != correo and nombre:
+                if nombre in COLUMNAS and valor.lower() != correo:
                     fila[nombre] = valor
         out.append(fila)
     if sin_correo:
@@ -675,6 +680,12 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
                 _lanzar(nombre, fn, sin_comprobar[nombre])
 
     pendientes_dark = {c["fuente"]: {t.lower() for t in c.get("terminos_pendientes") or []} for c in cobertura}
+    if usar_tor:
+        # Se pidió mirar la dark web: si no se pudo, sin hallazgos no quiere decir limpio.
+        for c in cobertura:
+            if c.get("clave") in ("buscadores_onion", "foros") and c.get("estado") in ("error", "omitida") and pendientes_dark[c["fuente"]]:
+                sin_comprobar[c["fuente"]] = [x for x in correos if x in pendientes_dark[c["fuente"]]]
+                motivos[c["fuente"]] = c.get("motivo") or "no contestó"
     salida = []
     for f in filas:
         hs = por_correo.get(f["correo"], [])
@@ -683,7 +694,7 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
                        "sin_comprobar_en": [n for n, cs in sin_comprobar.items() if f["correo"] in cs],
                        "dark_web_sin_buscar": [n for n, ts in pendientes_dark.items() if f["correo"] in ts]})
     salida.sort(key=lambda x: (not x["comprometido"], GRAVEDAD.get(x["tipo"], 9), x["correo"]))
-    previstas = len(correos) * len(fuentes)
+    previstas = len(correos) * len(set(sin_comprobar) | {n for n, _ in fuentes})
     faltan = sum(len(cs) for cs in sin_comprobar.values())
     return {"status": "ok", "fecha": time.strftime("%Y-%m-%d %H:%M:%S"),
             "consulta": estado.por_cobertura(previstas - faltan, previstas,
@@ -786,7 +797,7 @@ def escribir(res: Dict, destino: str) -> List[str]:
     escribe entero o no se toca, y nace con permisos 600: son datos personales."""
     def _csv(filas: List[List]) -> str:
         fh = io.StringIO()
-        csv.writer(fh, delimiter=";").writerows(filas)
+        csv.writer(fh, delimiter=";").writerows([celda_csv(c) for c in f] for f in filas)
         return fh.getvalue()
 
     resumen = [["correo", "comprometido", "tipo_mas_grave", "antes_del_corte", "con_contrasena_antes_del_corte",

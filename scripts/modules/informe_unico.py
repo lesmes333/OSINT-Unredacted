@@ -17,12 +17,14 @@ import html
 import json
 import os
 import re
+from collections import Counter
 from typing import Any, Dict, List, Tuple
 from urllib.parse import quote
 
 from . import enlaces, estado
 from .enlaces import fechas, limpio
 from .personas import enmascarar
+from .riesgo_activos import SIN_EVALUAR
 from .utils import escribir_atomico
 
 VERSION = 1
@@ -58,6 +60,9 @@ def _l(v: Any) -> List:
     return v if isinstance(v, list) else []
 
 
+SIN_CONSTANCIA = "No consta qué se ha consultado"
+
+
 def _accion(r: Dict, guia: Dict) -> Dict:
     s = _d(r.get("seguimiento"))
     objeto = str(r.get("clave") or "").partition(":")[2]
@@ -86,7 +91,8 @@ def _maquinas(informes: Dict[str, Dict]) -> List[Dict]:
                 if not enlaces.ips_de({"threat_intel": {"ip_address": ip}}):
                     continue
                 m = out.setdefault(ip, {"ip": ip, "proveedor": a.get("proveedor") or "", "region": a.get("region") or "",
-                                        "nivel": 0, "motivos": set(), "puertos": {}, "nombres": set(), "entornos": set()})
+                                        "nivel": 0, "motivos": set(), "puertos": {}, "nombres": set(), "entornos": set(),
+                                        "sin_evaluar": False, "puertos_mirados": False})
                 m["nombres"].add(a.get("host") or "")
                 m["entornos"].add(_d(a.get("entorno_info")).get("entorno") or "")
                 for p in a.get("puertos_abiertos") or []:
@@ -94,11 +100,14 @@ def _maquinas(informes: Dict[str, Dict]) -> List[Dict]:
                         m["puertos"].setdefault(p.get("puerto"), {"puerto": p.get("puerto"), "servicio": p.get("servicio") or "",
                                                                   "riesgo": p.get("riesgo_base") or ""})
                 rg = _d(a.get("riesgo"))
+                m["sin_evaluar"] |= rg.get("nivel") == SIN_EVALUAR
+                # Los inventarios antiguos no lo dicen nombre por nombre: solo cuenta un «no» expreso.
+                m["puertos_mirados"] |= a.get("puertos_comprobados") is not False
                 if (rg.get("nivel_num") or 0) > m["nivel"]:
                     m["nivel"], m["motivos"] = rg["nivel_num"], set()
                 if rg.get("nivel_num") == m["nivel"]:
                     m["motivos"] |= {limpio(x) for x in rg.get("motivos") or []}
-    return [{**m, "nivel": _NIVEL.get(m["nivel"], "Bajo"), "motivos": sorted(m["motivos"])[:4], "nombres": sorted(filter(None, m["nombres"])),
+    return [{**m, "nivel": "Sin evaluar" if m["sin_evaluar"] and not m["nivel"] else _NIVEL.get(m["nivel"], "Bajo"), "motivos": sorted(m["motivos"])[:4], "nombres": sorted(filter(None, m["nombres"])),
              "entornos": sorted(filter(None, m["entornos"])), "puertos": sorted(m["puertos"].values(), key=lambda p: p["puerto"] or 0),
              "fuentes": enlaces.de_ip(m["ip"])}
             for m in sorted(out.values(), key=lambda m: (-m["nivel"], -len(m["nombres"]), m["ip"]))]
@@ -159,9 +168,15 @@ def _dominio(d: str, data: Dict, acciones: List[Dict], vulnerabilidades: List[Di
     mias = [a for a in acciones if d in a["dominios"]]
     c_inv = estado.leer(inv)
     robadas = _d(_d(_d(threat.get("darkweb")).get("dark_sources")).get("infostealer"))
+    activos = [a for a in _l(inv.get("activos")) if isinstance(a, dict)]
+    if c_inv["estado"] == estado.OK and any(_d(a.get("riesgo")).get("nivel") == SIN_EVALUAR for a in activos):
+        c_inv = estado.consulta(estado.PARCIAL, "hay nombres sin evaluar: no se han mirado sus puertos")
+    # El certificado de un servicio de otro no lo arreglamos nosotros: se cuenta como en el mapa del DNS.
+    ajenos = {a.get("host") for a in activos if a.get("es_tercero")}
+    certificados = [c for c in _l(inv.get("certificados_con_problemas")) if _d(c).get("host") not in ajenos]
     medidas = {
         "nombres_en_riesgo": (len(_l(inv.get("criticos"))) + len(_l(inv.get("altos"))), c_inv),
-        "certificados_con_problemas": (len(_l(inv.get("certificados_con_problemas"))), estado.de_certificados(inv)),
+        "certificados_con_problemas": (len(certificados), estado.de_certificados(inv)),
         "vulnerabilidades": (len(_suyas(data, vulnerabilidades, conocidos)), estado.leer(threat.get("vulnerabilities"))),
         "cuentas_de_clientes_robadas": (cli.get("total") or 0, estado.leer(robadas)),
     }
@@ -173,9 +188,9 @@ def _dominio(d: str, data: Dict, acciones: List[Dict], vulnerabilidades: List[Di
             "acciones": len(mias), "acciones_hoy": sum(a["plazo"] == "HOY" for a in mias), "escaneado": data.get("timestamp", "")}
 
 
-def _titular(hoy: int, vencidas: int, total: int) -> str:
+def _titular(hoy: int, vencidas: int, total: int, fuentes: int = 1) -> str:
     if not total:
-        return "No hay ninguna tarea abierta."
+        return "No hay ninguna tarea abierta." if fuentes else f"{SIN_CONSTANCIA}: que no haya tareas no quiere decir que todo esté bien."
     out = {0: "Nada urgente para hoy", 1: "Hay 1 cosa urgente"}.get(hoy, f"Hay {hoy} cosas urgentes")
     return out + (f" y {vencidas} {'tarea lleva' if vencidas == 1 else 'tareas llevan'} retraso." if vencidas else ".")
 
@@ -198,10 +213,11 @@ def construir(recs: List[Dict], informes: Dict[str, Dict], fecha: str, guias: Di
         """El total de todos los dominios, o None si es cero y en alguno no se sabe."""
         return None if not n and any(x[campo] is None for x in doms) else n
     return {"version": VERSION, "fecha": fecha, "generado": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "dominios": [x["dominio"] for x in doms], "titular": _titular(len(hoy), len(tarde), len(acciones)),
+            "dominios": [x["dominio"] for x in doms], "titular": _titular(len(hoy), len(tarde), len(acciones), len(fuentes)),
             "cifras": {"acciones": len(acciones), "hoy": len(hoy), "con_retraso": len(tarde),
                        "por_plazo": {q: sum(a["plazo"] == q for a in acciones) for q in plazos},
-                       "nombres": sum(x["nombres"] or 0 for x in doms), "maquinas": len(maquinas),
+                       "nombres": sum(x["nombres"] or 0 for x in doms) if any(x["nombres"] is not None for x in doms) else None,
+                       "maquinas": len(maquinas) if any(x["nombres"] is not None for x in doms) else None,
                        "vulnerabilidades": suma("vulnerabilidades", len({v["cve"] for v in vulns})), "atacandose": len({v["cve"] for v in vulns if v["atacandose"]}),
                        "personas_a_avisar": len(personas or []), "cuentas_de_clientes": suma("cuentas_de_clientes_robadas", sum(c.get("total") or 0 for c in clientes or [])),
                        "fuentes": len(fuentes), "fuentes_ok": sum(f["estado"] == "ok" for f in fuentes)},
@@ -250,7 +266,11 @@ def _dato(n: Any, minimo: bool = False) -> str:
 
 def para_ia_md(mod: Dict) -> str:
     m, c = _para_fuera(mod), mod["cifras"]
-    tipos = {a["tipo"]: a for a in m["acciones"]}
+    # Dos dominios pueden tener el mismo tipo de tarea y pasos distintos (uno sin DMARC y otro con él).
+    explicaciones: Dict[Tuple[str, str, str], List[Dict]] = {}
+    for a in m["acciones"]:
+        explicaciones.setdefault((a["tipo"], a["por_que_importa"], json.dumps(a["pasos"], sort_keys=True)), []).append(a)
+    veces = Counter(k[0] for k in explicaciones)
     out = [f"# Informe de exposición en Internet: {' + '.join(m['dominios'])}", "",
            f"Fecha del escaneo: {m['fecha']}. Generado: {m['generado']}. Formato: versión {m['version']}.", "",
            "## Cómo leer este fichero", "",
@@ -293,8 +313,10 @@ def para_ia_md(mod: Dict) -> str:
         urls = [f["url"] for f in a["fuentes"] if f["url"]]
         out += [f"- comprobar en: {' '.join(urls)}"] * bool(urls) + [""]
     out += ["## Qué significa y cómo se arregla cada tipo", ""]
-    for t, a in tipos.items():
-        out += [f"### {t}", "", f"- por qué importa: {_recorta(a['por_que_importa'], 420)}"]
+    for (t, _, _), suyas in explicaciones.items():
+        a = suyas[0]
+        de_quien = f" ({', '.join('T' + str(x['n']) + (' de ' + ', '.join(x['dominios']) if x['dominios'] else '') for x in suyas)})"
+        out += [f"### {t}{de_quien if veces[t] > 1 else ''}", "", f"- por qué importa: {_recorta(a['por_que_importa'], 420)}"]
         for k, n in (("contener", "contener"), ("corregir", "corregir")):
             out += [f"- {n}: {_recorta(' / '.join(a['pasos'][k][:3]), 520)}"] * bool(a["pasos"][k])
         out += [f"- se cierra cuando: {_recorta(' / '.join(a['cerrado_cuando']), 360)}"] * bool(a["cerrado_cuando"])
@@ -302,10 +324,10 @@ def para_ia_md(mod: Dict) -> str:
     out += [f"## Qué ha cambiado{' desde el ' + m['comparado_con'] if m['comparado_con'] else ''}", ""]
     out += [f"- {_recorta(x, 260)}" for x in m["cambios"]] or ["- Sin cambios."]
     out += ["", "## Lo que no se ha podido comprobar", ""]
-    out += [f"- {_recorta(x, 420)}" for x in m["sin_comprobar"]] or ["- Todas las fuentes pedidas han contestado."]
+    out += [f"- {_recorta(x, 420)}" for x in m["sin_comprobar"]] or ["- Todas las fuentes pedidas han contestado." if c["fuentes"] else f"- {SIN_CONSTANCIA}."]
     out += ["", "## Máquinas propias vistas desde Internet", ""] + _tabla_md(
         ["ip", "nivel", "proveedor", "puertos abiertos", "nombres", "entorno", "motivo"],
-        [[x["ip"], x["nivel"], x["proveedor"], " ".join(f"{p['puerto']}/{p['servicio']}" for p in x["puertos"]) or "ninguno visto",
+        [[x["ip"], x["nivel"], x["proveedor"], " ".join(f"{p['puerto']}/{p['servicio']}" for p in x["puertos"]) or ("ninguno visto" if x["puertos_mirados"] else "sin mirar"),
           len(x["nombres"]), ", ".join(x["entornos"]), "; ".join(x["motivos"][:2])] for x in m["maquinas"]])
     out += ["", "## Vulnerabilidades (CVE)", ""] + (_tabla_md(
         ["cve", "programa", "gravedad", "epss", "se está atacando", "exploit público", "solo si", "nombres"],
@@ -483,8 +505,8 @@ def a_html(mod: Dict, otros: str = "") -> str:
         return f"<option value=''>{todas}</option>" + "".join(f"<option value='{_e(v)}'>{_e(v.capitalize() if v.isupper() else v)}</option>" for v in vals)
 
     cif = (cifra(c["hoy"], "para hoy", "tareas", "|HOY", "r" if c["hoy"] else "") + cifra(c["con_retraso"], "más con retraso", "tareas", "|TARDE")
-           + cifra(c["acciones"], "tareas en total", "tareas", "|") + cifra(c["maquinas"], "máquinas a la vista", "maquinas")
-           + cifra("?" if c["vulnerabilidades"] is None else c["vulnerabilidades"],
+           + cifra(c["acciones"], "tareas en total", "tareas", "|") + cifra("?" if c["maquinas"] is None else c["maquinas"], "máquinas a la vista", "maquinas")
+           + cifra("?" if c["vulnerabilidades"] is None else _dato(c["vulnerabilidades"], any("vulnerabilidades" in x["al_menos"] for x in mod["por_dominio"])),
                    "fallos conocidos" + (" (sin comprobar del todo)" if c["vulnerabilidades"] is None else ""), "fallos")
            + cifra(f"{c['fuentes_ok']} de {c['fuentes']}", "fuentes contestaron bien", "fuentes"))
     primero = "".join(
@@ -507,8 +529,8 @@ def a_html(mod: Dict, otros: str = "") -> str:
     graves = [re.sub(r"^\[(\w+)\]\s*", lambda m: f"{m.group(1).capitalize()}: ", x) for x in graves]
     maq = "".join(
         f"<tr><td><code>{x['ip']}</code><br><span class='g'>{_e(' '.join(filter(None, (x['proveedor'], x['region']))))}</span></td>"
-        f"<td class='{ {'Crítico': 'no', 'Alto': 'no', 'Medio': 'me'}.get(x['nivel'], 'ok') }'>{x['nivel']}</td>"
-        f"<td>{_e(', '.join(str(p['puerto']) + (' ' + p['servicio'] if p['servicio'] else '') for p in x['puertos']) or 'Ninguno visto')}</td>"
+        f"<td class='{ {'Crítico': 'no', 'Alto': 'no', 'Medio': 'me', 'Sin evaluar': 'me'}.get(x['nivel'], 'ok') }'>{x['nivel']}</td>"
+        f"<td>{_e(', '.join(str(p['puerto']) + (' ' + p['servicio'] if p['servicio'] else '') for p in x['puertos']) or ('Ninguno visto' if x['puertos_mirados'] else 'Sin mirar'))}</td>"
         f"<td>{_puntos([_e(m[:1].upper() + m[1:]) for m in x['motivos']]) or 'Nada que destacar'}</td>"
         f"<td>{_e(', '.join(x['nombres'][:3]))}" + (f"<details class='m'><summary>y {len(x['nombres']) - 3} más</summary>{_e(', '.join(x['nombres'][3:]))}</details>" if len(x["nombres"]) > 3 else "")
         + f"</td><td>{'<br>'.join(enlaces.a_html(f) for f in x['fuentes'])}</td></tr>" for x in mod["maquinas"])
@@ -566,7 +588,7 @@ def a_html(mod: Dict, otros: str = "") -> str:
            if cves else "<p>Sin dato: no se han podido comprobar del todo.</p>" if c["vulnerabilidades"] is None else "<p>Ninguno.</p>") + "</section>"
         "<section id='fuentes'><h2>De dónde sale todo esto</h2><p class='i'>"
         + (f"{faltan} de {c['fuentes']} fuentes no contestaron o lo hicieron a medias. Lo que falta ahí no está bien ni mal: no se sabe." if faltan
-           else "Todas las fuentes han contestado.")
+           else "Todas las fuentes han contestado." if c["fuentes"] else f"{SIN_CONSTANCIA}.")
         + f"</p><div class='tw'><table><thead><tr><th>Fuente</th><th>Hoy</th><th>Qué mira</th><th>Qué ha faltado</th></tr></thead><tbody>{fuentes}</tbody></table></div>"
         + (f"<details class='m'><summary>Lo que no se ha pedido o está sin configurar</summary>{_puntos([_e(x) for x in mod['no_pedido']], 60)}</details>" if mod["no_pedido"] else "")
         + "</section><section id='palabras'><h2>Palabras</h2><dl>" + "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in GLOSARIO) + "</dl></section>"

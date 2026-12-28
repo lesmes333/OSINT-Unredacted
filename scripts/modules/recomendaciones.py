@@ -71,6 +71,21 @@ def _rec(tipo: str, clave: str, resumen: str, evidencia: List[str], dominio: str
             **({"no_nueva": no_nueva} if no_nueva else {})}
 
 
+# Estar en la brecha de otra web no es tener la contraseña publicada: ni hay alarma que
+# abrir ni consta ninguna clave.
+BRECHA_AJENA = {
+    "titulo": "El correo de un empleado aparece en la brecha de otra web",
+    "por_que": "A otra web donde esta persona se registró con el correo de trabajo le robaron datos. No consta que se haya publicado "
+               "ninguna contraseña suya de la empresa, pero si la repite en varios sitios, la de esa web también abriría la nuestra.",
+    "pasos": {
+        "verificar": ["Mirar en la ficha pública de cada brecha qué datos se llevaron y en qué fecha (si incluía contraseñas).",
+                      "Preguntar a la persona si usó en esa web la misma contraseña que en el trabajo."],
+        "contener": ["Si la repetía, o no lo recuerda: cambiar la contraseña de la empresa y cerrar sus sesiones."],
+        "corregir": ["Comprobar que la cuenta tiene doble factor.",
+                     "Recordar que el correo de trabajo no se usa para registrarse en webs ajenas al trabajo."]},
+}
+
+
 def _dias_entre(desde, hasta) -> Optional[int]:
     from .hallazgos import a_fecha
     a, b = a_fecha(desde), a_fecha(hasta)
@@ -807,6 +822,8 @@ def _de_certificados(disc: Dict, dominio: str, hoy: str) -> List[Dict]:
                                                         else f"consta como caducado desde el {caduca}."),
                          [f"WHOIS de {dominio}: caducidad {caduca}"], dominio, plazo=plazo,
                          origen={"fuente": "whois", "dominio": dominio}, elementos=[plazo]))
+        if dias < 0:
+            recs[-1]["titulo"] = "El dominio consta como caducado"
     return recs
 
 
@@ -820,6 +837,14 @@ def _confirmacion(ip: str, puerto: int) -> Dict:
 
 
 _ORDEN_PUERTO = {"critico": 0, "alto": 1}
+# En la máquina de un proveedor no hay regla nuestra que cerrar: hay que pedírselo.
+PUERTO_AJENO = {
+    "titulo": "Puerto delicado abierto en la máquina de un proveedor",
+    "corto": ("Preguntar a un proveedor por un puerto abierto", "Pedir al proveedor que confirme si ese puerto tiene que estar abierto. No se puede cerrar desde aquí."),
+    "pasos": {"contener": ["Nada que cerrar por nuestra parte: la máquina es del proveedor."],
+              "corregir": ["Abrir una consulta al proveedor con la IP, el puerto y la fecha, y pedir que lo cierre o explique por qué está abierto.",
+                           "Si ya no se usa ese servicio, darlo de baja y borrar los nombres que apuntan a él."]},
+}
 
 
 def _peor_puerto(q: Optional[Dict], p: Dict) -> Dict:
@@ -905,6 +930,8 @@ def _de_puertos(disc: Dict, dominio: str, historico: Dict[str, Dict[int, str]] =
                  plazo="ESTE MES" if g["ajeno"] else "HOY" if critico else "ESTA SEMANA",
                  origen={"fuente": "puertos", "ip": ip, "puertos": sorted(int(x) for x in g["puertos"])},
                  no_nueva="el puerto se vio abierto en un barrido anterior y hoy no se ha mirado" if historica else "")
+        if g["ajeno"]:
+            r.update(PUERTO_AJENO)
         r["hosts"], r["puertos"] = sorted(set(g["hosts"])), g["puertos"]
         r["lugares"], r["entornos"] = sorted(g["donde"]), sorted(g["entornos"])
         r["plantilla_puertos"] = ((f"La IP {ip} tiene abiertos a Internet" if not historica
@@ -938,14 +965,17 @@ def _de_paneles(disc: Dict, dominio: str, cubiertos: set) -> List[Dict]:
         critico = riesgo.get("nivel") == "CRÍTICO" and not ficheros
         if paneles or (critico and a.get("host") not in cubiertos):
             por_ip.setdefault(("panel", donde), []).append((a.get("host", ""), paneles or motivos, critico))
-    return [_panel(f"{que}:{donde}", donde, filas, "web" if que == "panel" else "ficheros", dominio)
+    return [_panel(f"{que}:{donde}", donde, filas, "web" if que == "panel" else "ficheros", dominio,
+                   "fichero_expuesto" if que == "ficheros" else "panel_expuesto" if any(m.startswith("panel ") for _, ms, _ in filas for m in ms)
+                   else "activo_en_riesgo")
             for (que, donde), filas in por_ip.items()]
 
 
-def _panel(clave: str, donde: str, filas: List[Tuple[str, List[str], bool]], fuente: str, dominio: str) -> Dict:
+def _panel(clave: str, donde: str, filas: List[Tuple[str, List[str], bool]], fuente: str, dominio: str,
+           tipo: str = "panel_expuesto") -> Dict:
     """Ficha de lo expuesto en una máquina. `filas`: [(nombre, motivos, ¿es crítico?)]."""
     hosts = [h for h, _, _ in filas]
-    r = _rec("panel_expuesto", clave, "", _lista([f"{h}: {'; '.join(ms)}" for h, ms, _ in filas], 15), dominio,
+    r = _rec(tipo, clave, "", _lista([f"{h}: {'; '.join(ms)}" for h, ms, _ in filas], 15), dominio,
              plazo="HOY" if any(c for _, _, c in filas) else None,
              origen={"fuente": fuente, "dominio": dominio, "hosts": hosts},
              elementos=[m for _, ms, _ in filas for m in ms], marcas=[f"afecta a {h}" for h in hosts])
@@ -956,7 +986,7 @@ def _panel(clave: str, donde: str, filas: List[Tuple[str, List[str], bool]], fue
 
 
 # Fichas que explican por qué un activo tiene riesgo alto o crítico.
-_EXPLICAN_RIESGO = ("puerto_expuesto", "panel_expuesto", "servicio_abandonado", "dns_borrar", "cert_caducado")
+_EXPLICAN_RIESGO = ("puerto_expuesto", "panel_expuesto", "fichero_expuesto", "activo_en_riesgo", "servicio_abandonado", "dns_borrar", "cert_caducado")
 
 
 def _sin_ficha(disc: Dict, dominio: str, recs: List[Dict]) -> List[Dict]:
@@ -981,7 +1011,7 @@ def _sin_ficha(disc: Dict, dominio: str, recs: List[Dict]) -> List[Dict]:
         else:
             donde = " ".join(sorted(a.get("ips") or [])) or host
             por_ip.setdefault(donde, []).append((host, motivos, riesgo["nivel"] == "CRÍTICO"))
-    return out + [_panel(f"panel:{donde}", donde, filas, "web", dominio) for donde, filas in por_ip.items()]
+    return out + [_panel(f"panel:{donde}", donde, filas, "web", dominio, "activo_en_riesgo") for donde, filas in por_ip.items()]
 
 
 # ------------------------------------------------------------
@@ -1013,6 +1043,12 @@ def _de_abandonados(disc: Dict, dominio: str) -> List[Dict]:
                          plazo="CUANDO SE PUEDA",
                          origen={"fuente": "cname", "dominio": dominio, "hosts": [a["host"] for a in muertos]},
                          elementos=[a["host"] for a in muertos]))
+        recs[-1]["titulo"] = "Nombres que apuntan a un servicio externo retirado"
+        recs[-1]["por_que"] = ("El registro DNS lleva a un recurso de un proveedor que se borró. Ese proveedor exige demostrar que el dominio es "
+                               "nuestro, así que nadie más puede quedárselo: no es un riesgo, es un registro que sobra.")
+        recs[-1]["corto"] = ("Borrar nombres de servicios externos retirados", "Borrar el registro: ya no lleva a ningún sitio. No corre prisa.")
+        recs[-1]["pasos"] = {"contener": ["Nada: nadie más puede reclamar ese recurso."],
+                             "corregir": ["Confirmar con el dueño del servicio que ya no se usa y borrar el registro DNS."]}
     return recs
 
 
@@ -1024,11 +1060,12 @@ def _control(nombre: str) -> str:
     return str(nombre).lower().replace("-", "_")
 
 
-def _pasos_correo(problemas: List[Dict], dmarc: Dict) -> List[str]:
+def _pasos_correo(problemas: List[Dict], dmarc: Dict, spf: Dict = None) -> List[str]:
     """Los pasos de ESTE dominio. Con los generales, uno que ya rechaza los correos falsos leía «p=none»."""
     pasos = list(dict.fromkeys(f"{p['control']}: {p['accion']}" for p in problemas if p.get("accion")))
     politica = dmarc.get("politica_efectiva")
-    if dmarc.get("estado") == "ok" and politica in ("quarantine", "reject"):
+    # Con un SPF que acepta a cualquiera, DMARC se supera igual: su política no protege de nada.
+    if dmarc.get("estado") == "ok" and politica in ("quarantine", "reject") and (spf or {}).get("estado") != "abierto":
         pasos.append(f"No bajar la política DMARC mientras tanto: ya está en p={politica}, y eso es lo que protege al dominio.")
     return pasos
 
@@ -1077,7 +1114,7 @@ def _de_correo(data: Dict, dominio: str) -> List[Dict]:
         ficha["por_que"] = ("El dominio ya está protegido contra la suplantación. " if correo["suplantable"] == "no" else
                             "Los correos que suplanten al dominio ya van a no deseados. ") + \
             "Lo que falta refuerza esa protección, cifra mejor el correo que llega o avisa cuando algo falla: suma, pero no corre prisa."
-    ficha["pasos"] = {"corregir": _pasos_correo([p for p, _, _ in vale], controles.get("dmarc") or {})}
+    ficha["pasos"] = {"corregir": _pasos_correo([p for p, _, _ in vale], controles.get("dmarc") or {}, controles.get("spf") or {})}
     if not any(p["control"] in ("SPF", "DKIM", "DMARC") for p, _, _ in vale):
         # Nada de esto puede parar un correo nuestro: no hace falta listar quién envía.
         ficha["pasos"]["verificar"] = ["Volver a leer en el DNS los registros que cita la evidencia y comprobar que siguen igual."]
@@ -1397,6 +1434,7 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
                              [f"Brechas: {', '.join(r.get('breaches') or [])}"], dominio, plazo="ESTA SEMANA",
                              origen={"fuente": "brechas", "dominio": dominio, "correo": r.get("email")},
                              elementos=r.get("breaches") or []))
+            recs[-1].update(BRECHA_AJENA)
 
     # 5-6. Infostealers
     info = (((threat.get("darkweb") or {}).get("dark_sources") or {}).get("infostealer")) or {}
@@ -1842,6 +1880,10 @@ def _unir(ya: Optional[Dict], r: Dict) -> Dict:
     ya["niveles"] = {k: max(ya.get("niveles", {}).get(k, 0), r.get("niveles", {}).get(k, 0))
                      for k in {**(ya.get("niveles") or {}), **(r.get("niveles") or {})}}
     ya["visto"] = max(str(ya.get("visto") or ""), str(r.get("visto") or ""))
+    if ya.get("titulo") == BRECHA_AJENA["titulo"] != r["titulo"]:
+        # El mismo correo con una contraseña publicada de verdad: manda eso.
+        ya["titulo"] = r["titulo"]
+        ya.pop("por_que", None), ya.pop("pasos", None)
     if _ORDEN_PLAZO.get(r["plazo"], 9) < _ORDEN_PLAZO.get(ya["plazo"], 9):
         ya["plazo"] = r["plazo"]
     if "hosts" in ya and "hosts" in r:

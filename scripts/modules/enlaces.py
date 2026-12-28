@@ -103,6 +103,8 @@ REFERENCIAS: Dict[str, List[Tuple[str, str]]] = {
     "ip_atacante": [("INCIBE-CERT: respuesta a incidentes", "https://www.incibe.es/incibe-cert/incidentes/respuesta-incidentes"), _AEPD],
     "puerto_expuesto": [("MITRE ATT&CK: servicios remotos expuestos", _ATTACK + "T1133/")],
     "panel_expuesto": [("MITRE ATT&CK: aplicación expuesta a Internet", _ATTACK + "T1190/")],
+    "activo_en_riesgo": [("MITRE ATT&CK: aplicación expuesta a Internet", _ATTACK + "T1190/")],
+    "fichero_expuesto": [_SECRETOS[1], _AEPD],
     "software_vulnerable": [("CISA: fallos que se están atacando ahora", "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"),
                             ("FIRST: qué es el EPSS", "https://www.first.org/epss/")],
     "credencial_empleado": _ROBADAS, "infostealer_empleados": _ROBADAS, "infostealer_clientes": _RELLENO,

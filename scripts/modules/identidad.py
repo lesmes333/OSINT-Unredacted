@@ -225,6 +225,8 @@ def github_por_correo(correo: str) -> List[Dict]:
     d = _json(r)
     if r is None or r.status_code != 200 or not isinstance(d, dict):
         out.append(_fila("GitHub (commits firmados con ese correo)", SIN_COMPROBAR, detalle=_motivo(r), por="correo"))
+    elif not d.get("total_count") and d.get("incomplete_results"):
+        out.append(_fila("GitHub (commits firmados con ese correo)", SIN_COMPROBAR, detalle="GitHub cortó la búsqueda a medias", por="correo"))
     elif not d.get("total_count"):
         out.append(_fila("GitHub (commits firmados con ese correo)", NO_EXISTE, por="correo"))
     else:

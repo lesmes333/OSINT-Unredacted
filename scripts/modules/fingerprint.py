@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from . import ajustes_locales, estado
+from .dominios_parecidos import separar
 from .utils import get_logger, ocultar_secretos, run_parallel
 
 log = get_logger()
@@ -244,7 +245,7 @@ def ordenar_hosts(domain: str, subdomains: List[str], inventario: Dict = None) -
     if not activos:
         return hosts
     estados = {a.get("host"): a.get("estado_web") for a in activos}
-    orden = {"ok": 0, "restringido": 1, "redirige": 2, "solo_http": 3, "caido": 4}
+    orden = {"ok": 0, "restringido": 1, "redirige": 2, "solo_http": 3, "sin_contenido": 4, "caido": 5}
     vivos = [h for h in hosts if h == domain or estados.get(h) in orden]
     vivos.sort(key=lambda h: (h != domain, orden.get(estados.get(h), 9)))
     ips = {a.get("host"): tuple(sorted(a.get("ips") or [])) for a in activos}
@@ -624,7 +625,7 @@ class Fingerprinter:
         solo, ambiguas = self._reglas_dns()
         por_dominio: Dict[str, List[Dict]] = {}
         for url, a in analisis["hechas"].items():
-            por_dominio.setdefault(".".join(_host(url).split(".")[-2:]), []).append(a["tecnologias"])
+            por_dominio.setdefault(".".join(separar(_host(url))), []).append(a["tecnologias"])
         for dominio, lista in sorted(por_dominio.items()):
             vistas = {n for t in lista for n in t}
             fuera = (vistas & solo) | {n for n in vistas & ambiguas if len(lista) >= 3 and all(n in t for t in lista)}
@@ -641,7 +642,8 @@ class Fingerprinter:
     def _excluida(url: str, exclude: List[str]) -> bool:
         """¿El nombre lleva una etiqueta de la lista? El dominio en sí no cuenta: con
         «media.» en la lista, «ejemplomedia.com» se quedaba sin analizar entero."""
-        etiquetas = _host(url).split(".")[:-2]
+        host = _host(url)
+        etiquetas = host[: -len(".".join(separar(host)))].rstrip(".").split(".")
         return any(p[:-1] in etiquetas if p.endswith(".") else any(p in e for e in etiquetas) for p in exclude)
 
     def scan(self, urls: List[str], exclude=None, inventario: Dict = None, max_urls: int = None) -> Dict:

@@ -178,6 +178,41 @@ GUIAS: Dict[str, Dict] = {
         ],
         "cerrado_cuando": ["Desde Internet la dirección ya no responde o exige la VPN, y el siguiente escaneo no lo lista."],
     },
+    "fichero_expuesto": {
+        "titulo": "Fichero con datos sensibles descargable desde Internet",
+        "equipo": "Sistemas", "apoyo": "Desarrollo", "plazo": "HOY",
+        "por_que": "Cualquiera puede bajarse ese fichero sin contraseña. Si es una configuración, una copia de seguridad o un "
+                   "repositorio, dentro suele haber claves de bases de datos y de servicios. Hay programas que prueban esas "
+                   "direcciones en todo Internet, así que hay que dar por hecho que alguien ya lo tiene.",
+        "verificar": [
+            "Abrir la dirección de la evidencia desde fuera de la red y ver si se descarga.",
+            "Mirar qué claves, contraseñas o datos personales lleva dentro.",
+            "Buscar en los registros del servidor quién lo ha descargado y desde cuándo está publicado.",
+        ],
+        "contener": [
+            "Quitar el fichero de la carpeta pública, o bloquear esa dirección en el servidor, ahora mismo.",
+            "Cambiar todas las claves y contraseñas que contenga: retirarlo no sirve a quien ya lo tiene.",
+        ],
+        "corregir": [
+            "Sacar los ficheros de configuración y las copias de la carpeta que sirve la web, y bloquear por regla los que empiezan por punto.",
+            "Si llevaba datos personales, avisar a quien lleve la protección de datos: puede haber plazo para notificarlo.",
+            "Revisar el despliegue para que no vuelva a subirlo.",
+        ],
+        "cerrado_cuando": ["La dirección ya no lo entrega, las claves que contenía están cambiadas y se han revisado los accesos."],
+    },
+    "activo_en_riesgo": {
+        "titulo": "Máquina con riesgo alto que hay que revisar",
+        "equipo": "Sistemas", "apoyo": "Desarrollo", "plazo": "ESTA SEMANA",
+        "por_que": "Por lo que se ve desde Internet, esta máquina junta señales de riesgo que ninguna otra tarea explica. "
+                   "El motivo concreto está en la evidencia.",
+        "verificar": [
+            "Leer el motivo en la evidencia y comprobar en la propia máquina si es así.",
+            "Confirmar con el dueño para qué sirve, qué entorno es y quién necesita entrar.",
+        ],
+        "contener": ["Si no tiene que verse desde Internet, limitar el acceso a la VPN o a las IP que la usan."],
+        "corregir": ["Corregir lo que indica el motivo. Si es normal que esté así, anotarlo como aceptado con su motivo y una fecha de revisión."],
+        "cerrado_cuando": ["El siguiente escaneo ya no la da por riesgo alto, o está aceptada con su motivo."],
+    },
     "cert_por_caducar": {
         "titulo": "Certificado TLS a punto de caducar",
         "equipo": "Sistemas", "apoyo": "", "plazo": "ESTE MES",
@@ -230,16 +265,18 @@ GUIAS: Dict[str, Dict] = {
     "cert_cadena": {
         "titulo": "Certificado TLS mal instalado (cadena incompleta o nombre que no coincide)",
         "equipo": "Sistemas", "apoyo": "", "plazo": "ESTE MES",
-        "por_que": "El certificado es válido pero el servidor no envía el certificado intermedio, "
-                   "o sirve uno que no cubre ese nombre. Unos navegadores lo arreglan solos y otros "
+        "por_que": "La fecha no es el problema: el servidor no envía el certificado intermedio, sirve uno que no "
+                   "cubre ese nombre o uno que no ha emitido ninguna autoridad reconocida. Unos navegadores lo arreglan solos y otros "
                    "clientes (aplicaciones móviles, integraciones, monitores) lo rechazan.",
         "verificar": [
-            "`openssl s_client -connect HOST:443 -servername HOST` y mirar «Verify return code»: 21 = falta el intermedio; 62 o «hostname mismatch» = el nombre no está en el certificado.",
+            "`openssl s_client -connect HOST:443 -servername HOST` y mirar «Verify return code»: 21 = falta el intermedio; 62 o «hostname mismatch» = el nombre no está en el certificado; 18 o 19 = autofirmado.",
         ],
         "contener": [],
         "corregir": [
             "Cadena incompleta: no hace falta renovarlo. Instalar el fichero «fullchain» (certificado + intermedios), no solo el certificado; en Plesk, rellenar la casilla «Certificado CA».",
             "Nombre que no coincide: emitir un certificado que incluya ese nombre, o corregir a qué servicio apunta el DNS.",
+            "Autofirmado o de una autoridad desconocida: cambiarlo por uno de una autoridad reconocida (Let's Encrypt es gratis).",
+            "La conexión segura no llega a establecerse: revisar en el servidor qué versiones de TLS y qué certificado tiene puestos para ese nombre.",
         ],
         "cerrado_cuando": ["`openssl s_client` devuelve «Verify return code: 0 (ok)» para el nombre."],
     },

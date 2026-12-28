@@ -69,7 +69,7 @@ REPOS_NAME = ".codigo_org_repos.json"        # lo leído de cada repositorio, co
 HISTORIAL_NAME = ".codigo_historial.json"
 MAX_FICHERO = 1_500_000
 # Sube cuando cambia lo que se extrae: obliga a releer los repositorios sin cambios.
-VERSION_ANALISIS = 3
+VERSION_ANALISIS = 4
 MAX_DIAS = 7                                 # a partir de aquí la lectura se avisa como antigua
 _CANDADO = threading.RLock()
 
@@ -112,6 +112,14 @@ _SECRETOS = [
         r"""(?i)(?<![a-z0-9])(?:password|passwd|pwd|secret|secret_key|api_?key|apikey|auth_?token|access_?token|"""
         r"""client_secret|private_key)\b["']?\s*[:=]\s*["']([^"'\s]{8,})["']""")),
 ]
+# Lo mismo sin comillas, que es como se escribe en un .env, un compose o un .properties. Solo en
+# esos ficheros: en código, lo que va sin comillas es el nombre de una variable.
+_SECRETO_SIN_COMILLAS = ("contraseña o secreto en claro", re.compile(
+    r"""(?im)^[ \t]*(?:-[ \t]+)?(?:export[ \t]+|env[ \t]+)?[\w.-]*(?<![a-z0-9])(?:password|passwd|pwd|secret|secret_key|api_?key|"""
+    r"""apikey|auth_?token|access_?token|client_secret)[ \t]*[:=][ \t]*([^\s"'#,;(\[/]{8,})[ \t]*(?:#.*)?$"""))
+_RE_SIN_COMILLAS = re.compile(r"\.(?:ya?ml|env|properties|ini|cfg|conf|sh|toml)$|(?:^|/)\.env[^/]*$|(?:^|/)dockerfile[^/]*$")
+# «credenciales-bd-2» o «var.clave_db1»: el nombre del secreto o de la variable, no su valor.
+_RE_NOMBRE_DE_SECRETO = re.compile(r"^[a-z]+(?:[-_.][a-z0-9]+)+$")
 _RE_RUTA_PRUEBA = re.compile(r"(^|/)(tests?|__tests__|spec|specs|fixtures|mocks?|testdata)/|(^|/)test_[^/]*$|"
                              r"_test\.[a-z]+$|\.spec\.[a-z]+$|\.test\.[a-z]+$|simulator")
 _RE_RUTA_TEXTOS = re.compile(r"(^|/)(l10n|i18n|langs?|locales?|translations?|swagger)(/|[^/]*\.json$)|\.arb$|\.po$|"
@@ -255,13 +263,16 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
     es_prueba = bool(_RE_RUTA_PRUEBA.search(bajo))
     es_app_movil = bool(_RE_RUTA_APP.search(bajo))
     vistos = set()
-    for tipo, rx in _SECRETOS:
+    sin_comillas = _SECRETO_SIN_COMILLAS[1]
+    for tipo, rx in [*_SECRETOS, *([_SECRETO_SIN_COMILLAS] if _RE_SIN_COMILLAS.search(bajo) else [])]:
         generico = tipo == "contraseña o secreto en claro"
         if generico and (es_prueba or _RE_RUTA_TEXTOS.search(bajo)):
             continue      # traducciones («password»: «Contraseña») y datos de test
         for m in rx.finditer(texto):
             valor = m.group(1) if m.groups() else ""
             if valor and _es_marcador(valor):
+                continue
+            if rx is sin_comillas and _RE_NOMBRE_DE_SECRETO.match(valor):
                 continue
             # Una contraseña real lleva cifras o símbolos; «Contraseña» o
             # «UserPassword» son texto, no secretos.

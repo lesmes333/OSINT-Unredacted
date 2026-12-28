@@ -21,6 +21,7 @@ import contextlib
 import glob
 import json
 import os
+import shlex
 import sys
 import threading
 import time
@@ -28,9 +29,13 @@ import time
 from dotenv import load_dotenv
 
 from scripts.modules import estado, tiempos, ui
-from scripts.modules.utils import (escribir_atomico, get_logger, is_valid_domain, run_named_parallel, setup_logging)
+from scripts.modules.utils import (escribir_atomico, get_logger, is_valid_domain, leer_dominio, run_named_parallel, setup_logging)
 
+_previas = set(os.environ)
 load_dotenv()
+# «NETLAS_MAX_PAGES=» sin valor en el .env es lo mismo que no ponerla; vacía, rompía al leer el número.
+for _vacia in [k for k, v in os.environ.items() if k not in _previas and not v.strip()]:
+    del os.environ[_vacia]
 from scripts.modules.argumentos import (  # noqa: F401 (también se usan desde aquí)
     PeticionIncorrecta, _entero, _limpio, _motivo, collect_domains, decide_phase, parse_args,
 )
@@ -113,7 +118,7 @@ def _medida(nombre: str, dominio: str, fase: str, fn):
 
 def _dominios_env(nombre: str) -> list:
     """Dominios válidos de una variable de .env, separados por comas."""
-    return [d.strip().lower() for d in os.getenv(nombre, "").replace(";", ",").split(",") if is_valid_domain(d.strip())]
+    return [d for d in map(leer_dominio, os.getenv(nombre, "").replace(";", ",").split(",")) if is_valid_domain(d)]
 
 
 def _es_de(nombre, dominio: str) -> bool:
@@ -130,9 +135,9 @@ def _correos_env() -> list:
 def _leer_lista(ruta: str) -> list:
     """Dominios de un fichero, uno por línea. [] si no se puede leer."""
     try:
-        with open(ruta, encoding="utf-8") as fh:
-            return [l.strip().lower() for l in fh if l.strip() and not l.strip().startswith("#")]
-    except OSError:
+        with open(ruta, encoding="utf-8-sig") as fh:
+            return [leer_dominio(l.split("#", 1)[0]) for l in fh if l.split("#", 1)[0].strip()]
+    except (OSError, UnicodeDecodeError):
         return []
 
 
@@ -660,7 +665,8 @@ def _higiene_dns(rec: dict, args, lote: Lote, ctx: dict) -> None:
         higiene = _medida("higiene DNS", domain, "HIGIENE", lambda: dns_hygiene.analizar(
             dr["inventario"], domain, args.output_dir, scan_dir, zone=ctx["zone"],
             fuentes=dr.get("subdomain_sources", {}), infra_configurada=bool(ctx["infra"]),
-            dominios_propios=lote.propios, base=args.higiene_base, en_uso=en_uso, declarados=declarados))
+            dominios_propios=lote.propios, base=args.higiene_base, en_uso=en_uso, declarados=declarados,
+            comodines=dr.get("dns_wildcards")))
         dr["higiene_dns"] = higiene
         higiene["ruta_txt"] = dns_hygiene.escribir_txt(higiene, scan_dir, domain, stamp)
         # El análisis también en JSON: el inventario unificado y cualquier script
@@ -1355,7 +1361,10 @@ def run_emails(args) -> int:
     if args.fecha_corte and corte is None:
         ui.error(f"Fecha de corte no válida: {args.fecha_corte} (usa DD/MM/AAAA)")
         return 2
-    filas = cc.leer_fichero(args.emails_file)
+    try:
+        filas = cc.leer_fichero(args.emails_file)
+    except OSError as e:
+        raise PeticionIncorrecta(f"No se pudo leer {args.emails_file}: {_motivo(e)}") from e
     if not filas:
         ui.warn("El fichero no contiene ningún correo válido.")
         return 2
@@ -1386,7 +1395,9 @@ def run_diario(args) -> int:
     """Comprobación diaria ligera. Para cron, devuelve 0 si no hay novedades, 10 si las
     hay y 20 si no las hay pero alguna fuente quedó sin comprobar."""
     from scripts.modules import diario
-    domains = (collect_domains(args) if (args.domain or args.domain_opt or args.file) else []) or _leer_lista("targets.txt")
+    pedidos = args.domain or args.domain_opt or args.file
+    # Si lo pedido no vale se dice: pasar a targets.txt sería mirar otra cosa.
+    domains = collect_domains(args) if pedidos else [d for d in _leer_lista("targets.txt") if is_valid_domain(d)]
     if not domains:
         ui.warn("--diario necesita un dominio (-d), un fichero (-f) o targets.txt")
         return 2
@@ -1596,6 +1607,18 @@ def _cargar_recogido(carpeta: str) -> dict:
     return rec
 
 
+def _avisar_de_otra_carpeta() -> None:
+    """Las listas se leen de la carpeta desde la que se lanza. Desde otra (un cron sin «cd») no se
+    leerían y el informe saldría sin ellas y sin decirlo."""
+    raiz = os.path.dirname(os.path.abspath(__file__))
+    faltan = [n for n in ("targets.txt", "vigilancia.json", "infra_conocida.json", "darkweb_onions.json")
+              if os.path.exists(os.path.join(raiz, n)) and not os.path.exists(n)]
+    if not os.path.isdir("dns_zones") and any(not f.endswith((".md", ".example")) for f in glob.glob(os.path.join(raiz, "dns_zones", "*"))):
+        faltan.append("dns_zones/")
+    if faltan:
+        ui.warn(f"Se lanza desde otra carpeta y NO se leen: {', '.join(faltan)}. Para usarlos: cd {_limpio(raiz)}")
+
+
 def main(argv=None):
     args = parse_args(argv)
     # Lo que se escribe lleva datos personales: nadie más que el usuario puede leerlo.
@@ -1614,6 +1637,7 @@ def main(argv=None):
     if args.telegram_setup:
         return run_telegram_setup()
 
+    _avisar_de_otra_carpeta()
     _cerrar_permisos(args.output_dir)
     # ── Modos de vigilancia e incidentes (no necesitan el escaneo completo) ──────
     if getattr(args, "sin_cache", False):
@@ -1666,6 +1690,8 @@ def run_escaneo(args) -> int:
         except ValueError as e:
             ui.error(f"--reanudar: {_limpio(e)}")
             return SALIDA_USO
+        # Los informes van donde estaba el escaneo a medias, no a la carpeta por defecto.
+        args.output_dir = os.path.dirname(os.path.abspath(reanudado["scan_dir"]))
         domains = [reanudado["domain"]]
         do_fp, do_dw, do_sr = (reanudado["pedidas"][k] for k in ("fp", "dw", "sr"))
     else:
@@ -1675,17 +1701,18 @@ def run_escaneo(args) -> int:
             return SALIDA_USO
 
         interactive = sys.stdin.isatty() and not args.yes and not args.all
-        do_fp = True if args.all else decide_phase(
+        # Con --all, un --no-… expreso manda: quien lo escribe quiere todo menos eso.
+        do_fp = args.fingerprint is not False if args.all else decide_phase(
             args.fingerprint, interactive, "   ¿Fingerprinting + CVEs + INCIBE-CERT? (s/n): ", default=True
         )
-        do_dw = True if args.all else decide_phase(
+        do_dw = args.darkweb is not False if args.all else decide_phase(
             args.darkweb, interactive, "   ¿Búsqueda en dark web? (s/n): ", default=False
         )
         # SOCRadar solo si hay credenciales configuradas (si no, ni se ofrece).
         sr_configured = bool(os.getenv("SOCRADAR_API_KEY") and os.getenv("SOCRADAR_COMPANY_ID"))
         do_sr = False
         if sr_configured:
-            do_sr = True if args.all else decide_phase(
+            do_sr = args.socradar is not False if args.all else decide_phase(
                 args.socradar, interactive,
                 "   ¿Inteligencia SOCRadar (ASM/dark web, gratis)? (s/n): ", default=False
             )
@@ -1723,7 +1750,7 @@ def run_escaneo(args) -> int:
         for rec in registros:
             if os.path.isfile(os.path.join(rec["scan_dir"], RECOGIDO)):
                 ui.warn(f"Lo recogido de {rec['domain']} no se ha perdido. Para sacar su informe hoy: "
-                        f"python main.py --reanudar {rec['scan_dir']}")
+                        f"python main.py --reanudar {shlex.quote(rec['scan_dir'])}")
         if lote.avisos:              # de los dominios que sí tienen informe
             _notificar(args, lote.avisos, lote.incompletas)
         return 130
@@ -1809,6 +1836,8 @@ def _lanzar_vigilancia(args, lote: Lote) -> None:
     try:
         from scripts.modules import vigilancia
         lista = _lista_vigilancia(args)
+        if lista.get("ilegible"):
+            lote.fallos.append("la lista de vigilancia no se puede leer")
         if vigilancia.vacia(lista):
             return
         ui.phase("VIGILANCIA", "LISTA DE VIGILANCIA (a la vez que los dominios)",
@@ -1816,6 +1845,8 @@ def _lanzar_vigilancia(args, lote: Lote) -> None:
                  f"urlscan" + (", buscadores .onion y leak sites" if args.tor else " (sin Tor)"))
         gh = lote.github if lote.github is not None and lote.github.gh.enabled else None
         lote.vigilancia = _VigilanciaEnMarcha(args, lista, gh)
+    except PeticionIncorrecta:
+        raise
     except Exception as e:  # noqa: BLE001
         lote.fallos.append(f"lista de vigilancia: {_motivo(e)}")
         ui.warn(f"Lista de vigilancia: no se ha podido lanzar: {_limpio(e)}")
@@ -1999,7 +2030,9 @@ def _salir(codigo: int) -> None:
     import logging
     import os
     import threading
-    colgados = [t for t in threading.enumerate() if t is not threading.main_thread() and not t.daemon]
+    # También los «daemon»: los grupos de hilos que nacen de uno lo son, y Python los espera igual al salir
+    # (tras un Ctrl+C seguía preguntando al DNS medio minuto).
+    colgados = [t for t in threading.enumerate() if t is not threading.main_thread()]
     sys.stdout.flush()
     sys.stderr.flush()
     if not colgados:

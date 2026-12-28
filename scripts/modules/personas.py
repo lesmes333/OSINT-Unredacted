@@ -202,6 +202,11 @@ def espera_429(respuesta, defecto: float, tope: float) -> float:
         return min(tope, defecto)
 
 
+def _sin_cache() -> bool:
+    """--sin-cache: se vuelve a preguntar todo lo de hoy."""
+    return os.getenv("VIGILANCIA_SIN_CACHE", "") in ("1", "true", "si", "sí")
+
+
 def _cache_leer(ruta: str, ttl_h: float) -> Dict[str, Dict]:
     """{correo: {"t": epoch, "v": [equipos]}} con lo que sigue vigente.
 
@@ -284,7 +289,7 @@ def infostealer_por_correo(correos: List[str], max_correos: int = 80, pausa: flo
     # unas horas: el segundo dominio del mismo escaneo no repite las mismas
     # personas y el siguiente escaneo completa las que quedaron pendientes.
     ruta_cache = os.path.join(cache_dir, ".infostealer_correos.json") if cache_dir else ""
-    cache = _cache_leer(ruta_cache, ttl_h) if ruta_cache else {}
+    cache = _cache_leer(ruta_cache, ttl_h) if ruta_cache and not _sin_cache() else {}
     pendientes = []
     for correo in correos:
         if correo in cache:

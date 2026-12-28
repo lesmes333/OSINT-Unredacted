@@ -49,7 +49,7 @@ import dns.resolver
 from . import estado, hosting, red
 from .discovery import huella_servicio_abandonado, servicio_abandonado as _servicio_abandonado
 from .dns_zone import KnownInfra
-from .utils import escribir_atomico, get_logger, make_session, run_parallel
+from .utils import celda_csv, escribir_atomico, get_logger, make_session, run_parallel
 from .entornos import (  # noqa: F401 (también se usan desde aquí)
     PORT_CATALOG, PORT_PROFILES, classify_environment,
 )
@@ -108,7 +108,7 @@ def resolve_host(host: str) -> Dict:
         return out
     except Exception:  # noqa: BLE001
         pass
-    sin_registro = 0
+    sin_registro = sin_contestar = 0
     for rtype, key in (("A", "ips"), ("AAAA", "ipv6")):
         try:
             ans = r.resolve(host, rtype)
@@ -126,7 +126,7 @@ def resolve_host(host: str) -> Dict:
             # (p. ej. solo TXT/MX). No es un nombre borrado: es un nombre sin IP.
             sin_registro += 1
         except Exception:  # noqa: BLE001
-            continue
+            sin_contestar += 1
     # La consulta CNAME pudo agotar el tiempo y la A no: el alias se ve igual en
     # la respuesta. Sin él, un SaaS pasaría por una máquina propia.
     if not out["cnames"] and out["cadena_cname"]:
@@ -141,6 +141,9 @@ def resolve_host(host: str) -> Dict:
     #   sin_respuesta   → el resolver no contestó (timeout/SERVFAIL)
     if out["ips"] or out["ipv6"]:
         out["estado_dns"] = "resuelve"
+    elif out["cnames"] and sin_contestar and not out["nxdomain"]:
+        # Hay alias, pero el DNS no dijo si su destino tiene IP: no es «no tiene».
+        out["estado_dns"] = "sin_respuesta"
     elif out["cnames"]:
         out["estado_dns"] = "cname_sin_ip"
     elif out["nxdomain"]:
@@ -150,6 +153,16 @@ def resolve_host(host: str) -> Dict:
     else:
         out["estado_dns"] = "sin_respuesta"
     return out
+
+
+def _se_puede_visitar(activo: Dict) -> bool:
+    """¿Se le puede hacer una petición? Solo si resuelve y TODAS sus IP son públicas.
+
+    Un nombre publicado con una IP privada (10.x, 192.168.x, 127.0.0.1) llevaría la
+    petición a la red de quien lanza el análisis: se leería su router, no el activo.
+    """
+    ips = [*(activo.get("ips") or []), *(activo.get("ipv6") or [])]
+    return bool(activo.get("resuelve")) and all(hosting.ip_publica(ip) for ip in ips)
 
 
 def _saltos_cname(respuesta) -> List[str]:
@@ -1379,7 +1392,7 @@ class AssetInventory:
             # no haya barrido (--no-portscan) o la IP esté tras un CDN (que no
             # se barre): el estado del servicio web es lo que dice si un DNS
             # sirve para algo. Son dos peticiones por activo.
-            if a.get("resuelve"):
+            if _se_puede_visitar(a):
                 for puerto in (443, 80):
                     if puerto not in vistos:
                         objetivos.append((a["host"], puerto))
@@ -1480,7 +1493,7 @@ class AssetInventory:
     def _check_certs(self, activos: List[Dict]) -> None:
         if not self.check_certs:
             return
-        objetivos = [a for a in activos if a.get("resuelve")]
+        objetivos = [a for a in activos if _se_puede_visitar(a)]
         if not objetivos:
             return
         log.info(f"[*] Comprobando el certificado TLS de {len(objetivos)} activo(s)...")
@@ -1920,7 +1933,7 @@ def export_csv(inventario: Dict, output_dir: str, domain: str, timestamp: str) -
     for a in inventario.get("activos", []):
         puertos = a.get("puertos_abiertos", [])
         tls = a.get("tls") or {}
-        w.writerow([
+        w.writerow(celda_csv(c) for c in [
             a["host"],
             a["entorno_info"]["entorno"],
             "sí" if a["resuelve"] else "no",

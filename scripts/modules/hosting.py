@@ -383,24 +383,25 @@ class CloudRanges:
         return {}
 
     # ---------- índice ----------
-    def _add(self, cidr: str, provider: str, service: str = "", region: str = "") -> None:
+    def _add(self, cidr: str, provider: str, service: str = "", region: str = "") -> bool:
         try:
             net = ipaddress.ip_network(cidr.strip(), strict=False)
         except ValueError:
-            return
+            return False
         entry = (net, provider, service, region)
         if net.version == 4:
             if net.prefixlen < 8:
                 self._wide.append(entry)
-                return
+                return True
             first = int(net.network_address) >> 24
             self._buckets.setdefault((4, first), []).append(entry)
         else:
             if net.prefixlen < 16:
                 self._wide.append(entry)
-                return
+                return True
             first = int(net.network_address) >> 112
             self._buckets.setdefault((6, first), []).append(entry)
+        return True
 
     # ---------- parsers por proveedor ----------
     def _load_aws(self) -> int:
@@ -475,9 +476,8 @@ class CloudRanges:
             if not raw:
                 continue
             for line in raw.splitlines():
-                if line.strip():
-                    self._add(line, "Cloudflare", "CDN/WAF")
-                    n += 1
+                # Una página de error con 200 no cuenta como rangos cargados.
+                n += bool(self._add(line, "Cloudflare", "CDN/WAF"))
         return n
 
     def _load_fastly(self) -> int:

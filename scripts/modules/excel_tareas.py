@@ -26,6 +26,8 @@ TAREA = {
     "software_vulnerable": ("Actualizar un programa con fallos conocidos", "Cambiar la versión donde está fijada, volver a desplegar y comprobar que las máquinas ya no enseñan la vieja."),
     "puerto_expuesto": ("Cerrar puertos abiertos a Internet", "Cerrarlos en el cortafuegos, o dejarlos solo para la VPN o las IP que de verdad los usan."),
     "panel_expuesto": ("Quitar de Internet un panel de administración", "Dejarlo accesible solo desde la VPN o desde las IP que lo usan."),
+    "fichero_expuesto": ("Quitar de Internet un fichero con datos sensibles", "Retirarlo ahora, cambiar todas las claves que lleve dentro y mirar quién lo ha descargado."),
+    "activo_en_riesgo": ("Revisar una máquina con riesgo alto", "Comprobar el motivo que sale en el detalle y corregirlo, o anotar por qué es normal."),
     "cert_por_caducar": ("Renovar un certificado antes de que caduque", "Renovarlo e instalarlo en todos los sitios del detalle."),
     "cert_caducado": ("Cambiar un certificado caducado", "Instalar uno en vigor en los sitios del detalle, o borrar el nombre si ya no se usa."),
     "cert_cadena": ("Corregir certificados mal instalados", "No es por la fecha: a unos les falta el intermedio y otros sirven el certificado de otro nombre. En la lista está qué toca en cada uno."),
@@ -67,7 +69,10 @@ def _llano(texto: Any) -> str:
 DATO = "Es un dato para investigar"
 
 
-def _corta(tipo: str, titulo: str) -> Tuple[str, str]:
+def _corta(tipo: str, titulo: str, r: Dict = None) -> Tuple[str, str]:
+    """Nombre corto y qué hacer. Una tarea que no es el caso normal de su tipo trae los suyos en `corto`."""
+    if (r or {}).get("corto"):
+        return tuple(r["corto"])
     return TAREA.get(tipo) or (titulo, "Seguir los pasos de la hoja Paso a paso.")
 
 
@@ -117,12 +122,13 @@ def _de_puerto(a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
     filas = []
     sitio = next((s for ip, s, _ in _por_sitio(r.get("hosts") or [], hosts) if ip == a["objeto"]), "")
     usan = _varios(sorted(r.get("hosts") or []), 200)
+    ajeno = (r.get("corto") or ("", ""))[1]
     for e in a["evidencia"]:
         m = re.match(r"Puerto (\d+)/(\w+), (\S+), (.+)", e, re.S)
         if m:
             seguro = "confirmado" in m.group(4)
             filas.append([f"{a['objeto']} puerto {m.group(1)}/{m.group(2)}", m.group(4), f"{sitio}. Nombres: {usan}" if usan else sitio,
-                          "Cerrarlo, o dejarlo solo para la VPN." if seguro else "Averiguar qué programa escucha ahí y cerrarlo si no hace falta."])
+                          ajeno or "Cerrarlo, o dejarlo solo para la VPN." if seguro or ajeno else "Averiguar qué programa escucha ahí y cerrarlo si no hace falta."])
     return filas
 
 
@@ -225,7 +231,7 @@ _DETALLE = {"puerto_expuesto": _de_puerto, "cert_por_caducar": _de_certificado, 
 
 def detalle(a: Dict, r: Dict, hosts: Dict[str, Dict], codigo: Dict) -> List[List[str]]:
     filas = _DETALLE.get(a["tipo"], _generico)(a, r, hosts, codigo) or _generico(a, r, hosts, codigo)
-    defecto = _corta(a["tipo"], a["titulo"])[1]
+    defecto = _corta(a["tipo"], a["titulo"], r)[1]
     return [[limpio(f[0]), *map(_llano, (f[1], f[2], f[3] or defecto))] for f in filas]
 
 
@@ -284,7 +290,7 @@ def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Di
         r = por_clave[a["id"]]
         version = _objetivo(a, cache_versiones or {})
         a = {**a, "version_objetivo": version}
-        corta, hacer = _corta(a["tipo"], a["titulo"])
+        corta, hacer = _corta(a["tipo"], a["titulo"], r)
         if version:
             hacer = f"Subir {a['objeto']} a la {version}. {hacer}"
         elif a["tipo"] == "software_vulnerable":
@@ -459,13 +465,13 @@ def libro(d: Dict):
     programas = {t["objeto"]: t for t in tareas if t["tipo"] == "software_vulnerable"}
     vulns = [v for v in d["vulnerabilidades"] if v["programa"] in programas]
     if vulns:
-        ws, r1 = _hoja(wb, "Vulnerabilidades", f"Fallos conocidos de los programas que hay que actualizar ({len(vulns)})",
+        ws, r1 = _hoja(wb, "Vulnerabilidades", f"Fallos conocidos de los programas que hay que actualizar ({len({v['cve'] for v in vulns})})",
                        "Todos los fallos de un programa se arreglan subiendo su versión: no hay que ir uno a uno. La probabilidad es la de que "
                        "alguien lo use para atacar en los próximos 30 días (EPSS).",
                        [("Nº", 6), ("Programa", 20), ("Subir a", 14), ("Fallo", 19), ("Gravedad", 12), ("¿Se está usando en ataques?", 16),
                         ("¿Hay programa para explotarlo?", 17), ("Probabilidad", 13), ("Solo afecta si", 46)],
                        [[programas[v["programa"]]["n"], v["programa"], programas[v["programa"]]["version_objetivo"] or "Última con soporte", v["cve"],
-                         v["gravedad"], "Sí" if v["atacandose"] else "No", "Sí" if v["exploit"] else "No", v["epss"] if v["epss"] is not None else "Sin dato",
+                         v["gravedad"], "Sí" if v["atacandose"] else "No consta", "Sí" if v["exploit"] else "No consta", v["epss"] if v["epss"] is not None else "Sin dato",
                          re.sub(r"^solo si |^solo ", "", v["condicion"])] for v in vulns], e)
         for i, v in enumerate(vulns, r1):
             c = ws.cell(row=i, column=4)

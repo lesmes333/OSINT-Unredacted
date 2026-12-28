@@ -37,6 +37,7 @@ import dns.rdatatype
 import dns.resolver
 
 from . import estado
+from .dominios_parecidos import separar
 from .utils import get_logger, make_session, run_parallel
 
 log = get_logger()
@@ -307,7 +308,7 @@ def _dmarc(dominio: str, consultar: Consultor) -> Dict:
            "en_pruebas": pruebas, "informes": len(destinos), "informes_sin_permiso": []}
     # Un buzón de informes en otro dominio tiene que aceptarlos expresamente.
     for dom in sorted({d.rsplit("@", 1)[-1] for d in destinos if "@" in d}):
-        if dom.split(".")[-2:] == origen.split(".")[-2:]:
+        if separar(dom) == separar(origen):
             continue
         r = consultar(f"{origen}._report._dmarc.{dom}", "TXT")
         if r.estado != SIN_RESPUESTA and not any(v.strip().startswith("v=DMARC1") for v in r.valores):
@@ -453,7 +454,17 @@ def _tls_rpt(dominio: str, consultar: Consultor) -> Dict:
 
 
 def _dnssec(dominio: str, consultar: Consultor) -> Dict:
-    ds, clave = consultar(dominio, "DS"), consultar(dominio, "DNSKEY")
+    # Un subdominio sin zona propia va firmado con la del dominio del que cuelga.
+    registrable = ".".join(separar(dominio))
+    partes = dominio.split(".")
+    ds = clave = None
+    for i in range(len(partes) - 1):
+        zona = ".".join(partes[i:])
+        ds, clave = consultar(zona, "DS"), consultar(zona, "DNSKEY")
+        if zona == registrable or not (ds.estado == clave.estado == AUSENTE):
+            break
+    if ds is None:
+        return _sin_comprobar()
     ok = estado.consulta(estado.OK)
     if ds.estado == SIN_RESPUESTA or (clave.estado == SIN_RESPUESTA and ds.estado != PRESENTE):
         return _sin_comprobar()
@@ -500,7 +511,11 @@ def _problemas(dominio: str, c: Dict[str, Dict], recibe: Optional[bool]) -> List
         out.append({"control": control, "prioridad": prioridad, "texto": texto, "accion": accion})
 
     spf, dmarc, dkim = c["spf"], c["dmarc"], c["dkim"]
-    if dmarc["estado"] == "falta":
+    if dmarc["estado"] == "falta" and recibe is False and spf.get("final") == "-all" and spf["estado"] == "ok":
+        # No envía ni recibe: no hay correo legítimo que vigilar antes de rechazarlo todo.
+        aviso("DMARC", "Media", "Falta DMARC: el dominio no usa correo, pero nada pide a los receptores que rechacen el que lo suplante.",
+              f'Publicar en _dmarc.{dominio} un TXT "v=DMARC1; p=reject;". No hace falta pasar antes por p=none, porque no hay correo propio que cortar.')
+    elif dmarc["estado"] == "falta":
         aviso("DMARC", "Alta", "Falta DMARC: nada pide a los receptores que paren los correos que suplantan al dominio.",
               f'Publicar en _dmarc.{dominio} un TXT "v=DMARC1; p=none; rua=mailto:…", revisar los informes unas '
               "semanas y subir a quarantine y después a reject.")
