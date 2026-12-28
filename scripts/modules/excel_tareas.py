@@ -1,0 +1,501 @@
+"""El Excel para repartir el trabajo entre Sistemas y Desarrollo.
+
+Una hoja por equipo con una fila por tarea; en «Detalle», una fila por cada máquina, nombre o
+fichero que hay que tocar; y en «Paso a paso», cómo se hace cada tipo de tarea. Se escribe con
+los mismos datos que el informe único: no decide prioridades ni estados.
+"""
+import datetime as dt
+import re
+from typing import Any, Dict, List, Tuple
+
+from . import versiones
+from .enlaces import fechas, limpio
+
+EQUIPOS = ("Sistemas", "Desarrollo")
+PRIORIDAD = {"HOY": "Crítica", "ESTA SEMANA": "Alta", "ESTE MES": "Media", "CUANDO SE PUEDA": "Baja"}
+COLOR = {"Crítica": "FF7C80", "Alta": "F8CBAD", "Media": "FFE699", "Baja": "E7E6E6"}
+ESTADOS = {"abierto": "Pendiente", "en curso": "En curso"}
+LISTA_ESTADOS = ("Pendiente", "En curso", "Hecho", "No aplica")
+
+# Nombre corto y qué hay que hacer, en una frase, para quien no conoce la herramienta.
+TAREA = {
+    "ip_atacante": ("Investigar una máquina denunciada por atacar", "Copiar el disco antes de tocar nada, buscar qué programa lanza los ataques y, al terminar, pedir que retiren las denuncias."),
+    "software_vulnerable": ("Actualizar un programa con fallos conocidos", "Cambiar la versión donde está fijada, volver a desplegar y comprobar que las máquinas ya no enseñan la vieja."),
+    "puerto_expuesto": ("Cerrar puertos abiertos a Internet", "Cerrarlos en el cortafuegos, o dejarlos solo para la VPN o las IP que de verdad los usan."),
+    "panel_expuesto": ("Quitar de Internet un panel de administración", "Dejarlo accesible solo desde la VPN o desde las IP que lo usan."),
+    "cert_por_caducar": ("Renovar un certificado antes de que caduque", "Renovarlo e instalarlo en todos los sitios del detalle."),
+    "cert_caducado": ("Cambiar un certificado caducado", "Instalar uno en vigor en los sitios del detalle, o borrar el nombre si ya no se usa."),
+    "cert_cadena": ("Corregir certificados mal instalados", "Instalar la cadena completa, o un certificado que incluya el nombre."),
+    "dominio_por_caducar": ("Renovar un dominio", "Renovarlo en el registrador y dejar puesta la renovación automática."),
+    "dns_borrar": ("Borrar nombres muertos del DNS", "Confirmar que nadie los usa y borrar el registro."),
+    "ip_privada_dns": ("Quitar direcciones internas del DNS público", "Pasar el registro a la zona interna, o borrarlo de la pública."),
+    "servicio_caido": ("Arreglar o retirar un servicio que da error", "Mirar los registros de la aplicación y arreglarlo. Si ya no se usa, apagarlo y borrar su nombre."),
+    "subdominio_nuevo": ("Confirmar nombres nuevos", "Confirmar que cada nombre es nuestro y que debe estar publicado."),
+    "ip_sin_declarar": ("Identificar máquinas sin inventariar", "Decir de quién es y para qué sirve cada una, o darla de baja si sobra."),
+    "clave_privada_en_codigo": ("Cambiar un certificado con la clave en el código", "Emitir uno con una clave nueva, instalarlo, revocar el viejo y sacar la clave del repositorio."),
+    "secretos_en_codigo": ("Sacar contraseñas y claves del código", "Mirar si cada una sigue valiendo. Si vale, cambiarla primero y sacarla después del repositorio."),
+    "secretos_en_historial": ("Cambiar claves que siguen en el historial de git", "Cambiar cada clave: borrarla del código no basta, porque sigue en los cambios antiguos."),
+    "infostealer_clientes": ("Proteger las cuentas de clientes con la contraseña robada", "Avisar cuando se entra desde un dispositivo nuevo, limitar los intentos y buscar entradas raras en los registros."),
+    "relleno_credenciales": ("Frenar las pruebas masivas de contraseñas", "Limitar los intentos por cuenta y por IP, y pedir una comprobación extra cuando haya muchos fallos seguidos."),
+    "cuentas_clientes_comprobadas": ("Cambiar la contraseña de clientes afectados", "Obligar a esas cuentas a cambiar la contraseña y cerrar sus sesiones."),
+    "servicio_abandonado": ("Borrar un nombre que apunta a algo que ya no existe", "Borrar el registro: cualquiera podría quedarse con el recurso y usar nuestro nombre."),
+    "correo_dns": ("Mejorar la protección del correo", "Cambiar en el DNS los registros del detalle, por orden de prioridad."),
+    "certificado_emisor_nuevo": ("Confirmar un certificado de una autoridad nueva", "Confirmar quién lo pidió. Si nadie lo reconoce, revocarlo."),
+}
+_SIN_ELEMENTOS = 25             # líneas de evidencia que se pasan al detalle cuando no hay elementos sueltos
+
+
+_LLANO = ((r"\bCRITICAL\b", "crítica"), (r"\bHIGH\b", "alta"), (r"\bMEDIUM\b", "media"), (r"\bLOW\b", "baja"), (r"\bhosts\b", "sitios"),
+          (r"\bhost\b", "sitio"), (r"(\d+) CVE, el peor (\w+)", r"\1 fallos conocidos, el peor de gravedad \2"), (r"`", ""),
+          (r"(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}):\d{2}(?: UTC)?", r"\3/\2/\1 \4 UTC"), (r" nombre\(s\)", " nombres"))
+
+
+def _llano(texto: Any) -> str:
+    """Para leer sin conocer la herramienta: sin inglés suelto, sin signos raros y con las fechas de aquí."""
+    t = limpio(texto)
+    for a, b in _LLANO:
+        t = re.sub(a, b, t)
+    return fechas(t)
+
+
+DATO = "Es un dato para investigar"
+
+
+def _corta(tipo: str, titulo: str) -> Tuple[str, str]:
+    return TAREA.get(tipo) or (titulo, "Seguir los pasos de la hoja Paso a paso.")
+
+
+def _hosts(informes: Dict[str, Dict]) -> Dict[str, Dict]:
+    out: Dict[str, Dict] = {}
+    for d in informes.values():
+        for a in ((d.get("discovery") or {}).get("inventario") or {}).get("activos") or []:
+            if isinstance(a, dict) and a.get("host"):
+                out[a["host"]] = a
+    return out
+
+
+def _sitio(a: Dict) -> str:
+    """Dónde está una máquina, con palabras: «AWS EC2, eu-west-3»."""
+    que = " ".join(dict.fromkeys(x for x in (a.get("proveedor"), a.get("servicio_cloud")) if x))
+    return ", ".join(x for x in (que, a.get("region")) if x)
+
+
+def _varios(nombres: List[str], tope: int = 400) -> str:
+    texto = ", ".join(nombres)
+    if len(texto) <= tope:
+        return texto
+    corte = texto[:tope].rpartition(", ")[0]
+    return f"{corte} y {len(nombres) - corte.count(', ') - 1} más"
+
+
+def _por_sitio(nombres: List[str], hosts: Dict[str, Dict]) -> List[Tuple[str, str, List[str]]]:
+    """(dirección, dónde está, nombres). Las muchas direcciones de una CDN son un solo sitio."""
+    grupos: Dict[str, Dict] = {}
+    for h in nombres:
+        a = hosts.get(h) or {}
+        ips = a.get("ips") or ["sin dirección"]
+        for ip in ([f"CDN {_sitio(a)}".strip()] if a.get("tras_cdn") or a.get("servicio_cloud") == "CloudFront" else ips):
+            g = grupos.setdefault(ip, {"sitio": _sitio(a), "nombres": set()})
+            g["nombres"].add(h)
+    return [(ip, g["sitio"], sorted(g["nombres"])) for ip, g in sorted(grupos.items(), key=lambda x: (-len(x[1]["nombres"]), x[0]))]
+
+
+def _plural(n: int, uno: str, muchos: str) -> str:
+    return f"{n} {uno if n == 1 else muchos}"
+
+
+# ------------------------------------------------------------
+# Detalle: [elemento, qué le pasa, dónde está, qué hacer con él]
+# ------------------------------------------------------------
+def _de_puerto(a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
+    filas = []
+    sitio = next((s for ip, s, _ in _por_sitio(r.get("hosts") or [], hosts) if ip == a["objeto"]), "")
+    usan = _varios(sorted(r.get("hosts") or []), 200)
+    for e in a["evidencia"]:
+        m = re.match(r"Puerto (\d+)/(\w+), (\S+), (.+)", e, re.S)
+        if m:
+            seguro = "confirmado" in m.group(4)
+            filas.append([f"{a['objeto']} puerto {m.group(1)}/{m.group(2)}", m.group(4), f"{sitio}. Nombres: {usan}" if usan else sitio,
+                          "Cerrarlo, o dejarlo solo para la VPN." if seguro else "Averiguar qué programa escucha ahí y cerrarlo si no hace falta."])
+    return filas
+
+
+def _de_certificado(a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
+    ev = "\n".join(a["evidencia"])
+    caducado = a["tipo"] == "cert_caducado"
+    m = re.search(r"NO CUBIERTOS por ese certificado[^:]*: ([^\n]*?)\. Necesitan", ev)
+    fuera = set(m.group(1).split(", ")) if m else set()
+    listo = re.search(r"Ya hay uno renovado de [^\n(]*\(caduca el ([\d-]+)\)", ev)
+    expuesto = "No instalar el renovado de " in ev
+    hacer = "Instalar aquí uno emitido con otra clave: la del renovado que ya hay está en el código." if expuesto else \
+        f"Instalar aquí el que ya está renovado (caduca el {fechas(listo.group(1))})." if listo else \
+        "Cambiarlo aquí por uno en vigor." if caducado else "Instalar aquí el renovado."
+    que = f"{'Sirve' if caducado else 'Usa'} el certificado {a['objeto']}, que {'está caducado' if caducado else 'va a caducar'}"
+    filas = [[ip, f"{que}, en {_plural(len(ns), 'nombre', 'nombres')}: {_varios(ns)}", sitio, hacer]
+             for ip, sitio, ns in _por_sitio([h for h in r.get("hosts") or [] if h not in fuera], hosts)]
+    return filas + [[h, f"Sirve el certificado {a['objeto']}, que no incluye este nombre: renovarlo no lo arregla",
+                     _donde(h, hosts), "Instalar uno que incluya este nombre, o borrar el nombre si no se usa."] for h in sorted(fuera)]
+
+
+def _donde(h: str, hosts: Dict) -> str:
+    a = hosts.get(h) or {}
+    return ", ".join(x for x in (" y ".join((a.get("ips") or [])[:3]), _sitio(a)) if x)
+
+
+def _de_cadena(_a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
+    filas = []
+    for h in r.get("elementos") or []:
+        que = str(((hosts.get(h) or {}).get("tls") or {}).get("problema") or "certificado mal instalado")
+        filas.append([h, que, _donde(h, hosts), "Instalar uno que incluya este nombre, o borrar el nombre si no se usa."
+                      if "no cubre" in que else "Instalar el certificado con su cadena completa (falta el intermedio)."])
+    return filas
+
+
+def _de_clave(a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
+    filas = [[ip, f"Sirve el certificado {a['objeto']} en {_plural(len(ns), 'nombre', 'nombres')}: {_varios(ns)}", sitio,
+              "1. Instalar aquí el certificado nuevo, emitido con otra clave."] for ip, sitio, ns in _por_sitio(r.get("hosts") or [], hosts)]
+    return filas + [[e, "La clave privada está en este fichero", f"Repositorio {e.partition(':')[0]}",
+                     "2. Quitar el fichero, después de cambiar el certificado."] for e in r.get("elementos") or []]
+
+
+def _de_software(a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
+    filas, version = [], a.get("version_objetivo") or ""
+    for e in a["evidencia"]:
+        m = re.match(r"(La versión está FIJADA en el código|El código usa esa misma rama en)[^:]*: (.+)", e)
+        if m:
+            fijo = m.group(1).startswith("La")
+            filas += [[x, f"Aquí se fija {a['objeto']}" if fijo else f"Usa la misma rama de {a['objeto']}; falta confirmar que es lo que corre en la máquina",
+                       f"Repositorio {x.partition(':')[0]}", f"Cambiar la versión{' a la ' + version if version else ''} y volver a desplegar."]
+                      for x in m.group(2).split(", ") if ":" in x]
+    nombres = [h for h in r.get("hosts") or [] if h in hosts]
+    sueltas = [h for h in r.get("hosts") or [] if h not in hosts]
+    vistas = _por_sitio(nombres, hosts)
+    filas += [[ip, f"Enseña {a['objeto']} en {_plural(len(ns), 'nombre', 'nombres')}: {_varios(ns)}", sitio,
+               "Comprobar después del despliegue que ya no enseña la versión vieja."] for ip, sitio, ns in vistas]
+    return filas + [[ip, f"Enseña {a['objeto']}", next((_sitio(x) for x in hosts.values() if ip in (x.get("ips") or [])), ""),
+                     "Comprobar después del despliegue que ya no enseña la versión vieja."] for ip in sueltas if ip not in {v[0] for v in vistas}]
+
+
+def _de_secretos(_a: Dict, r: Dict, _h: Dict, codigo: Dict) -> List[List[str]]:
+    suyos, vistos, filas = set(r.get("elementos") or []), set(), []
+    orden = {"alta": 0, "media": 1}
+    for s in sorted((s for s in codigo.get("secretos") or [] if s.get("gravedad") in orden and s.get("donde") in suyos),
+                    key=lambda s: (orden[s["gravedad"]], s["donde"], s.get("linea") or 0)):
+        sitio = s["donde"] + (f":{s['linea']}" if s.get("linea") else "")
+        if (sitio, s.get("tipo")) in vistos:
+            continue
+        vistos.add((sitio, s.get("tipo")))
+        filas.append([sitio, f"{s.get('tipo') or 'dato sensible'}, gravedad {s['gravedad']}", f"Repositorio {s['donde'].partition(':')[0]}",
+                      "Mirar si sigue valiendo. Si vale, cambiarla y sacarla del código."])
+    return filas
+
+
+def _de_interna(_a: Dict, r: Dict, _h: Dict, _c: Dict) -> List[List[str]]:
+    return [[h.strip(), f"El DNS público dice que está en {ip.strip()}, una dirección interna", "DNS público",
+             "Pasarlo a la zona interna o borrarlo de la pública."] for h, _, ip in (str(e).partition("→") for e in r.get("elementos") or [])]
+
+
+def _generico(a: Dict, r: Dict, hosts: Dict, _c: Dict) -> List[List[str]]:
+    """Las líneas de la evidencia. Si empiezan por el elemento («nombre: motivo»), se separa."""
+    suyos = {limpio(e) for e in r.get("elementos") or []}
+    filas, sueltas = [], []
+    for e in a["evidencia"]:
+        if e.startswith(("Comprobable en ", "No se marca como nueva")):
+            continue
+        m = re.match(r"(https?://[^\s]+?|[^\s:]+): (.+)", e, re.S)
+        if m and (m.group(1) in suyos or m.group(1) in hosts or m.group(1).startswith("http") or re.fullmatch(r"[\d.]+", m.group(1))):
+            que, _, hacer = m.group(2).partition(" Qué hacer (")
+            cuando, _, hacer = hacer.partition("): ")
+            filas.append([m.group(1), que, _donde(m.group(1), hosts), (hacer + (f" ({cuando})" if cuando else "")) if hacer else ""])
+        else:
+            sueltas.append([a["objeto"], e, "", DATO])
+    return filas or sueltas[:_SIN_ELEMENTOS]
+
+
+_DETALLE = {"puerto_expuesto": _de_puerto, "cert_por_caducar": _de_certificado, "cert_caducado": _de_certificado,
+            "cert_cadena": _de_cadena, "clave_privada_en_codigo": _de_clave, "software_vulnerable": _de_software,
+            "secretos_en_codigo": _de_secretos, "ip_privada_dns": _de_interna}
+
+
+def detalle(a: Dict, r: Dict, hosts: Dict[str, Dict], codigo: Dict) -> List[List[str]]:
+    filas = _DETALLE.get(a["tipo"], _generico)(a, r, hosts, codigo) or _generico(a, r, hosts, codigo)
+    defecto = _corta(a["tipo"], a["titulo"])[1]
+    return [[limpio(f[0]), *map(_llano, (f[1], f[2], f[3] or defecto))] for f in filas]
+
+
+def _dominio_de(elemento: str, a: Dict, todos: List[str]) -> str:
+    return next((d for d in sorted(todos, key=len, reverse=True) if re.search(r"(^|[./])" + re.escape(d) + r"\b", elemento)),
+                ", ".join(a["dominios"]))
+
+
+def _objetivo(a: Dict, cache: Dict) -> str:
+    programa, _, version = a["objeto"].rpartition(" ")
+    return versiones.objetivo(programa, version, cache) if a["tipo"] == "software_vulnerable" else ""
+
+
+def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Dict = None, cache_versiones: Dict = None) -> Dict:
+    """Las tareas de los dos equipos, cada una con su detalle. `mod`: lo de informe_unico.construir."""
+    hosts, por_clave = _hosts(informes), {r["clave"]: r for r in recs}
+    tareas = []
+    for a in mod["acciones"]:
+        if a["equipo"] not in EQUIPOS:
+            continue
+        r = por_clave[a["id"]]
+        version = _objetivo(a, cache_versiones or {})
+        a = {**a, "version_objetivo": version}
+        corta, hacer = _corta(a["tipo"], a["titulo"])
+        if version:
+            hacer = f"Subir {a['objeto']} a la {version}. {hacer}"
+        elif a["tipo"] == "software_vulnerable":
+            hacer = f"Subir {a['objeto']} a una versión con soporte. {hacer}"
+        filas = detalle(a, r, hosts, codigo or {})
+        seg = r.get("seguimiento") or {}
+        tareas.append({**a, "corta": corta, "hacer": hacer, "prioridad": PRIORIDAD[a["plazo"]], "limite": seg.get("limite") or "",
+                       "detalle": [[_dominio_de(f[0], a, mod["dominios"]), *f] for f in filas]})
+    return {"fecha": mod["fecha"], "dominios": mod["dominios"], "tareas": tareas,
+            "de_otros": sum(a["equipo"] not in EQUIPOS for a in mod["acciones"]),
+            "vulnerabilidades": mod.get("vulnerabilidades") or [], "sin_comprobar": mod.get("sin_comprobar") or [],
+            "codigo_leido": str((codigo or {}).get("fecha") or "")[:10]}
+
+
+# ------------------------------------------------------------
+# El libro
+# ------------------------------------------------------------
+def _cuantos(t: Dict) -> str:
+    datos = all(f[-1] == DATO for f in t["detalle"])
+    return _plural(len(t["detalle"]), "dato" if datos else "sitio", "datos" if datos else "sitios")
+
+
+def _dia(texto: str) -> Any:
+    try:
+        return dt.date.fromisoformat(texto[:10])
+    except ValueError:
+        return ""
+
+
+def _poner(ws, fila: int, col: int, valor: Any, **estilo):
+    """Escribe una celda. Un texto que empiece por «=» se queda en texto, no en fórmula."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    if isinstance(valor, str):
+        valor = ILLEGAL_CHARACTERS_RE.sub("", valor)[:32000]
+    c = ws.cell(row=fila, column=col, value=valor)
+    if isinstance(valor, str) and valor.startswith("="):
+        c.data_type = "s"
+    if isinstance(valor, dt.date):
+        c.number_format = "DD/MM/YYYY"
+    for k, v in estilo.items():
+        setattr(c, k, v)
+    return c
+
+
+def _enlazar(celda, hoja: str, fila: int, e: Dict) -> None:
+    from openpyxl.worksheet.hyperlink import Hyperlink
+    celda.hyperlink = Hyperlink(ref=celda.coordinate, location=f"'{hoja}'!A{fila}", display=str(celda.value))
+    celda.font = e["enlace"]
+
+
+def _alto(textos: List[Tuple[Any, int]], minimo: int = 1) -> float:
+    """Alto de una fila para que se lea entera: Excel no lo calcula solo al abrir el fichero."""
+    lineas = max([sum(-(-max(len(p), 1) // max(int(ancho * 1.05), 1)) for p in str(t).split("\n")) for t, ancho in textos] + [minimo])
+    return min(13.5 * lineas + 5, 400)
+
+
+def _hoja(wb, nombre: str, titulo: str, nota: str, columnas: List[Tuple[str, int]], filas: List[List[Any]], e: Dict,
+          estado_en: int = 0, prioridad_en: int = 0):
+    """Hoja con título, nota, tabla con filtro, cabecera fija y lista de estados. Devuelve (hoja, primera fila)."""
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.utils import get_column_letter as letra
+    from openpyxl.worksheet.datavalidation import DataValidation
+    ws, r0 = wb.create_sheet(nombre), 4
+    _poner(ws, 1, 1, titulo, font=e["h1"])
+    _poner(ws, 2, 1, nota, font=e["nota"], alignment=e["wrap"])
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=min(len(columnas), 7))
+    ws.row_dimensions[2].height = _alto([(nota, sum(a for _, a in columnas[:7]))])
+    for j, (cab, ancho) in enumerate(columnas, 1):
+        _poner(ws, r0, j, cab, font=e["cab"], fill=e["cab_fill"], alignment=e["centro"], border=e["borde"])
+        ws.column_dimensions[letra(j)].width = ancho
+    ws.row_dimensions[r0].height = 32
+    for i, fila in enumerate(filas, r0 + 1):
+        for j, v in enumerate(fila, 1):
+            corto = isinstance(v, (int, dt.date)) or j in (estado_en, prioridad_en)
+            c = _poner(ws, i, j, v, font=e["txt"], alignment=e["centro"] if corto else e["wrap"], border=e["borde"])
+            if j == prioridad_en and v in COLOR:
+                c.fill, c.font = e["fill"](COLOR[v]), e["negrita"]
+        ws.row_dimensions[i].height = _alto([(v, columnas[j][1]) for j, v in enumerate(fila) if isinstance(v, str)])
+    ws.freeze_panes = ws.cell(row=r0 + 1, column=4 if estado_en else 1)
+    fin = r0 + len(filas)
+    if filas:
+        ws.auto_filter.ref = f"A{r0}:{letra(len(columnas))}{fin}"
+    if estado_en and filas:
+        col = letra(estado_en)
+        dv = DataValidation(type="list", formula1='"' + ",".join(LISTA_ESTADOS) + '"', allow_blank=False)
+        ws.add_data_validation(dv)
+        dv.add(f"{col}{r0 + 1}:{col}{fin}")
+        for valor, color in (("Hecho", "C6E0B4"), ("En curso", "BDD7EE"), ("No aplica", "D9D9D9")):
+            ws.conditional_formatting.add(f"{col}{r0 + 1}:{col}{fin}", FormulaRule(formula=[f'${col}{r0 + 1}="{valor}"'], fill=e["fill"](color)))
+    ws.page_setup.orientation, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = f"{r0}:{r0}"
+    return ws, r0 + 1
+
+
+def _estilos() -> Dict:
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    f, raya = "Arial", Side(style="thin", color="BFBFBF")
+    return {"h1": Font(name=f, bold=True, size=14, color="1F3864"), "h2": Font(name=f, bold=True, size=12, color="1F3864"),
+            "cab": Font(name=f, bold=True, color="FFFFFF", size=10), "cab_fill": PatternFill("solid", fgColor="1F3864"),
+            "txt": Font(name=f, size=10), "negrita": Font(name=f, size=10, bold=True), "nota": Font(name=f, size=10, color="595959"),
+            "enlace": Font(name=f, size=10, color="0563C1", underline="single"), "rojo": Font(name=f, size=10, bold=True, color="C00000"),
+            "wrap": Alignment(wrap_text=True, vertical="top"), "centro": Alignment(horizontal="center", vertical="top", wrap_text=True),
+            "borde": Border(left=raya, right=raya, top=raya, bottom=raya), "fill": lambda c: PatternFill("solid", fgColor=c)}
+
+
+def libro(d: Dict):
+    from openpyxl import Workbook
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Font
+    from openpyxl.worksheet.properties import PageSetupProperties
+    e, wb = _estilos(), Workbook()
+    res = wb.active
+    res.title = "Resumen"
+    res.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    tareas = d["tareas"]
+
+    # ---------- Una hoja por equipo ----------
+    sitio: Dict[int, Tuple[str, int]] = {}
+    hojas = {}
+    columnas = [("Nº", 6), ("Prioridad", 11), ("Tarea", 30), ("Qué pasa", 46), ("Qué hay que hacer", 50), ("Dónde", 24), ("Se da por hecho cuando", 40),
+                ("Dominio", 14), ("Fecha límite", 13), ("Estado", 12), ("Responsable", 18), ("Tique", 13), ("Comentario", 34),
+                ("Con ayuda de", 13), ("Cómo se hace", 14)]
+    for equipo in EQUIPOS:
+        suyas = [t for t in tareas if t["equipo"] == equipo]
+        filas = [[t["n"], t["prioridad"], t["corta"], _llano(t["que_pasa"]), t["hacer"], _cuantos(t) + ", ver lista",
+                  _llano("\n".join(t["cerrado_cuando"])), "\n".join(t["dominios"]) or "Todos", _dia(t["limite"]) or "Sin fecha",
+                  ESTADOS.get(t["estado"], "Pendiente"), t["responsable"], t["tique"], t["nota"], t["apoyo"], "Ver pasos"] for t in suyas]
+        ws, r1 = _hoja(wb, equipo, f"Tareas de {equipo} ({len(suyas)})",
+                       "Una fila por tarea, lo más urgente arriba. La lista completa de máquinas, nombres o ficheros de cada una está en la hoja "
+                       "Detalle: se llega pulsando en la columna Dónde. La fecha límite sale en rojo si ya ha pasado.",
+                       columnas, filas, e, estado_en=10, prioridad_en=2)
+        hojas[equipo] = (ws, r1, suyas)
+        if suyas:
+            fin = r1 + len(suyas) - 1
+            ws.conditional_formatting.add(f"I{r1}:I{fin}", FormulaRule(
+                formula=[f'AND(ISNUMBER($I{r1}),$I{r1}<TODAY(),$J{r1}<>"Hecho",$J{r1}<>"No aplica")'], font=Font(bold=True, color="C00000")))
+        for i, t in enumerate(suyas):
+            sitio[t["n"]] = (equipo, r1 + i)
+            ws.cell(row=r1 + i, column=3).font = e["negrita"]
+
+    # ---------- Detalle ----------
+    filas, primera = [], {}
+    for t in tareas:
+        primera[t["n"]] = len(filas)
+        filas += [[t["n"], t["prioridad"], t["equipo"], t["corta"], dom or "Todos", *f, "" if f[-1] == DATO else "Pendiente", ""] for dom, *f in t["detalle"]]
+    _, r1 = _hoja(wb, "Detalle", f"Detalle: todo lo que hay que tocar ({len(filas)} filas)",
+                  "Una fila por máquina, nombre o fichero. El número es el de la tarea. Con el filtro de Tarea o de Dominio se saca la lista "
+                  "de una sola cosa para pegarla en un tique.",
+                  [("Nº", 6), ("Prioridad", 11), ("Equipo", 13), ("Tarea", 30), ("Dominio", 14), ("Máquina, nombre o fichero", 44), ("Qué le pasa", 60),
+                   ("Dónde está", 40), ("Qué hacer con él", 46), ("Estado", 12), ("Comentario", 30)], filas, e, estado_en=10, prioridad_en=2)
+    for equipo, (ws, f0, suyas) in hojas.items():
+        for i, t in enumerate(suyas):
+            _enlazar(ws.cell(row=f0 + i, column=6), "Detalle", r1 + primera[t["n"]], e)
+
+    # ---------- Vulnerabilidades ----------
+    programas = {t["objeto"]: t for t in tareas if t["tipo"] == "software_vulnerable"}
+    vulns = [v for v in d["vulnerabilidades"] if v["programa"] in programas]
+    if vulns:
+        ws, r1 = _hoja(wb, "Vulnerabilidades", f"Fallos conocidos de los programas que hay que actualizar ({len(vulns)})",
+                       "Todos los fallos de un programa se arreglan subiendo su versión: no hay que ir uno a uno. La probabilidad es la de que "
+                       "alguien lo use para atacar en los próximos 30 días (EPSS).",
+                       [("Nº", 6), ("Programa", 20), ("Subir a", 14), ("Fallo", 19), ("Gravedad", 12), ("¿Se está usando en ataques?", 16),
+                        ("¿Hay programa para explotarlo?", 17), ("Probabilidad", 13), ("Solo afecta si", 46)],
+                       [[programas[v["programa"]]["n"], v["programa"], programas[v["programa"]]["version_objetivo"] or "Última con soporte", v["cve"],
+                         v["gravedad"], "Sí" if v["atacandose"] else "No", "Sí" if v["exploit"] else "No", v["epss"] if v["epss"] is not None else "Sin dato",
+                         re.sub(r"^solo si |^solo ", "", v["condicion"])] for v in vulns], e)
+        for i, v in enumerate(vulns, r1):
+            c = ws.cell(row=i, column=4)
+            c.hyperlink, c.font = v["url_es"] or v["url"], e["enlace"]
+            for j in (5, 6, 7, 8):
+                ws.cell(row=i, column=j).alignment = e["centro"]
+            ws.cell(row=i, column=8).number_format = "0.0%"
+            if v["atacandose"]:
+                ws.cell(row=i, column=6).font = e["rojo"]
+
+    # ---------- Paso a paso ----------
+    filas, donde = [], {}
+    for t in tareas:
+        if t["tipo"] in donde:
+            continue
+        donde[t["tipo"]] = len(filas)
+        for momento, clave in (("1. Comprobar", "verificar"), ("2. Cortar el problema", "contener"), ("3. Arreglar", "corregir")):
+            filas += [[t["corta"], momento, p.replace("`", "")] for p in t["pasos"].get(clave) or []]
+        filas += [[t["corta"], "4. Hecho cuando", p.replace("`", "")] for p in t["cerrado_cuando"]]
+    _, r1 = _hoja(wb, "Paso a paso", "Cómo se hace cada tipo de tarea", "Los pasos valen para todas las tareas del mismo tipo.",
+                  [("Tarea", 40), ("Momento", 22), ("Paso", 130)], filas, e)
+    for equipo, (ws, f0, suyas) in hojas.items():
+        for i, t in enumerate(suyas):
+            _enlazar(ws.cell(row=f0 + i, column=15), "Paso a paso", r1 + donde[t["tipo"]], e)
+
+    _resumen(res, d, sitio, e)
+    wb.calculation.fullCalcOnLoad = True
+    return wb
+
+
+def _resumen(ws, d: Dict, sitio: Dict[int, Tuple[str, int]], e: Dict) -> None:
+    tareas = d["tareas"]
+    for col, ancho in zip("ABCDEFG", (22, 13, 13, 13, 13, 13, 62)):
+        ws.column_dimensions[col].width = ancho
+    ws.sheet_view.showGridLines = False
+    _poner(ws, 1, 1, "Tareas de seguridad para Sistemas y Desarrollo", font=e["h1"])
+    _poner(ws, 2, 1, f"{' y '.join(d['dominios'])}. Escaneo del {d['fecha'].replace('-', '/')}.", font=e["nota"])
+    fila = 4
+    for j, h in enumerate(["Equipo", *COLOR, "Total"], 1):
+        c = _poner(ws, fila, j, h, font=e["cab"], fill=e["cab_fill"], alignment=e["centro"], border=e["borde"])
+        if h in COLOR:
+            c.fill, c.font = e["fill"](COLOR[h]), e["negrita"]
+    for equipo in EQUIPOS:
+        fila += 1
+        _enlazar(_poner(ws, fila, 1, equipo, border=e["borde"]), equipo, 1, e)
+        cuantas = [sum(t["equipo"] == equipo and t["prioridad"] == p for t in tareas) for p in COLOR]
+        for j, n in enumerate([*cuantas, sum(cuantas)], 2):
+            _poner(ws, fila, j, n, font=e["negrita"], alignment=e["centro"], border=e["borde"])
+    fila += 2
+    primero = [t for t in tareas if t["prioridad"] == "Crítica"] or tareas[:3]
+    _poner(ws, fila, 1, "Por dónde empezar", font=e["h2"])
+    for t in primero:
+        fila += 1
+        _poner(ws, fila, 1, t["equipo"], font=e["negrita"], fill=e["fill"](COLOR[t["prioridad"]]), alignment=e["wrap"], border=e["borde"])
+        _enlazar(_poner(ws, fila, 2, t["corta"], alignment=e["wrap"], border=e["borde"]), *sitio[t["n"]], e)
+        ws.merge_cells(start_row=fila, start_column=2, end_row=fila, end_column=4)
+        _poner(ws, fila, 5, _llano(t["que_pasa"]), font=e["txt"], alignment=e["wrap"], border=e["borde"])
+        ws.merge_cells(start_row=fila, start_column=5, end_row=fila, end_column=7)
+        ws.row_dimensions[fila].height = _alto([(t["corta"], 39), (t["que_pasa"], 88)])
+    leido = fechas(d["codigo_leido"])
+    notas = [("Sistemas y Desarrollo", "La lista de trabajo de cada equipo. Se puede cambiar el estado, el responsable y el comentario."),
+             ("Detalle", "Cada máquina, nombre o fichero que hay que tocar, uno por fila."),
+             ("Vulnerabilidades", "Los fallos de los programas que hay que actualizar y a qué versión subir."),
+             ("Paso a paso", "Cómo comprobar, arreglar y dar por hecha cada tarea."),
+             ("Prioridad", "Crítica: hoy. Alta: esta semana. Media: este mes. Baja: cuando se pueda."),
+             ("Lo que se escribe aquí", "Se queda en este fichero. El siguiente escaneo crea un Excel nuevo con lo que siga sin arreglar.")]
+    if leido:
+        notas.append(("Código", f"Los repositorios se leyeron el {leido}: lo que se haya corregido después puede seguir saliendo."))
+    if d["de_otros"]:
+        notas.append(("No está aquí", f"{_plural(d['de_otros'], 'tarea', 'tareas')} de Seguridad y de la propia herramienta."))
+    fila += 2
+    _poner(ws, fila, 1, "Qué hay en cada sitio", font=e["h2"])
+    for t, texto in notas:
+        fila += 1
+        _poner(ws, fila, 1, t, font=e["negrita"], alignment=e["wrap"])
+        _poner(ws, fila, 2, texto, font=e["txt"], alignment=e["wrap"])
+        ws.merge_cells(start_row=fila, start_column=2, end_row=fila, end_column=7)
+        ws.row_dimensions[fila].height = _alto([(t, 22), (texto, 127)])
+    ws.page_setup.orientation, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 1, 0
+
+
+def nombre(fecha: str) -> str:
+    return f"TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx"
+
+
+def escribir(ruta: str, d: Dict) -> str:
+    from .mapa_dns import guardar_excel
+    guardar_excel(libro(d), ruta)
+    return ruta

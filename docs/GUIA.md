@@ -249,7 +249,7 @@ Y por cada día, con todos los dominios juntos:
 | Carpeta | Contenido |
 |---|---|
 | `informe_<fecha>/` | **Lo primero que hay que abrir** (`INFORME.html`): todos los dominios en una página, con las tareas, las pruebas y un enlace a cada fuente. `PARA_LA_IA.md` es lo mismo, corto y con los correos tapados, para dárselo a un asistente; `para_la_ia.json` son los datos completos |
-| `recomendaciones_<fecha>/` | Las mismas tareas para repartir: una ficha por acción, un fichero por equipo, `PERSONAS_A_AVISAR.md` y las guías generales |
+| `recomendaciones_<fecha>/` | Las mismas tareas para repartir: el Excel de tareas, una ficha por acción, un fichero por equipo, `PERSONAS_A_AVISAR.md` y las guías generales |
 | `inventario_unificado_<fecha>/` | Inventario de todos los dominios por máquina, `puertos_servicios`, higiene y mapa DNS conjuntos |
 | `vigilancia_<fecha>/`, `diario_<fecha>/`, `correos_<fecha>/`, `incidente_<fecha>/` | Lo de cada modo |
 
@@ -270,6 +270,9 @@ vio. Si lo vieron varias fuentes o está en varios dominios, se sigue cada parte
 sin comprobar» y no se cierra hasta mirarla. Lo aceptado también vuelve a la lista si empeora: sube la gravedad, se acorta el
 plazo, empieza a explotarse, se confirma o afecta a más nombres. Ocultar la versión de un programa no cierra su ficha.
 
+El aviso a una persona (`credencial:…`) que se cierra a mano no vuelve a salir por la misma alarma, aunque siga abierta en la
+fuente. Vuelve si aparece una alarma nueva suya o un equipo infectado.
+
 Se puede editar a mano (`estado`, `motivo`, `caduca` en DD-MM-AAAA, `responsable`, `nota`, `tique`) o por consola. Si una
 entrada queda mal escrita, se avisa y se siguen usando las demás; la que no se puede leer pasa a `apartados`:
 
@@ -285,8 +288,22 @@ python -m scripts.modules.hallazgos reabrir "puerto:203.0.113.5"
 python -m scripts.modules.hallazgos evolucion      # abiertos, nuevos y resueltos por fecha
 ```
 
-La carpeta de recomendaciones trae la evolución por fechas en cuanto hay dos escaneos de días distintos, y la hoja «Tareas»
-del Excel, el estado, el responsable y el comentario de cada tarea. El Excel solo los enseña: se cambian en `hallazgos.json`.
+La carpeta de recomendaciones trae la evolución por fechas en cuanto hay dos escaneos de días distintos, y los Excel,
+el estado, el responsable y el comentario de cada tarea. Los Excel solo los enseñan: se cambian en `hallazgos.json`.
+
+### El Excel de tareas
+
+`recomendaciones_<fecha>/TAREAS_SISTEMAS_Y_DESARROLLO_<fecha>.xlsx` es para repartir el trabajo:
+
+- **Resumen**: cuántas tareas tiene cada equipo y por dónde empezar.
+- **Sistemas** y **Desarrollo**: una fila por tarea, con prioridad, qué hacer, fecha límite, estado y responsable.
+- **Detalle**: una fila por cada máquina, nombre o fichero que hay que tocar.
+- **Vulnerabilidades**: los fallos de los programas antiguos y a qué versión subir.
+- **Paso a paso**: cómo comprobar, arreglar y dar por hecha cada tarea.
+
+La versión a la que subir sale de [endoflife.date](https://endoflife.date). Solo se le pide la ficha pública del programa por su
+nombre (`nginx`), nunca la versión vista ni la máquina; se guarda tres días. Si no contesta o no conoce el programa, el Excel dice
+«una versión con soporte».
 
 Los plazos (HOY, ESTA SEMANA, ESTE MES, CUANDO SE PUEDA) dependen de la gravedad. Los certificados avisan a 45 días, pasan a
 ESTA SEMANA a 21 y a HOY a 7.

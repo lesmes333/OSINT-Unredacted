@@ -64,6 +64,9 @@ _OTROS_NOMBRES = {"abierta": ABIERTO, "aceptada": ACEPTADO, "resuelta": RESUELTO
                   "encurso": EN_CURSO, "en progreso": EN_CURSO, "en marcha": EN_CURSO, "falsopositivo": FALSO,
                   "falsos positivos": FALSO}
 # Días que da cada plazo antes de llamarlo «vencido».
+# Cosas que pasaron un día y no dejan de haber pasado: la alarma de una contraseña publicada sigue
+# en su fuente aunque la persona ya la haya cambiado. Cerradas a mano, solo vuelven si sale otra.
+YA_PASADOS = ("credencial_empleado",)
 DIAS_PLAZO = {"HOY": 1, "ESTA SEMANA": 7, "ESTE MES": 31}
 _AYUDA = ("Se puede editar a mano: estado (abierto, en curso, aceptado, falso positivo, resuelto), motivo (obligatorio con "
           "aceptado y con falso positivo), caduca (AAAA-MM-DD, obligatoria con "
@@ -283,7 +286,7 @@ def _sumar(clave: str, h: Dict, piezas: List[Dict]) -> Dict:
 def _abrir(h: Dict, momento: str, porque: str) -> None:
     h.update({"estado": ABIERTO, "reabierto_el": momento, "reabierto_por": porque,
               "veces_reabierto": int(h.get("veces_reabierto") or 0) + 1})
-    for k in ("resuelto_el", "resuelto_por", "aceptado_con"):
+    for k in ("resuelto_el", "resuelto_por", "aceptado_con", "cerrado_con"):
         h.pop(k, None)
 
 
@@ -441,7 +444,9 @@ def _etiqueta(h: Dict, fecha: str, referencia: str) -> Dict:
         texto = f"abierta desde hace {dias} día(s)" if dias else "abierta hoy"
     texto = f"EN CURSO · {texto}" if h["estado"] == EN_CURSO else texto
     texto += f" · en parte sin comprobar desde {_bonita(en_parte)}" if en_parte else ""
-    return {"texto": texto + (" · VENCIDA" if vencida else ""), "nueva": nueva, "no_consta_nueva": sin_constar, "vencida": vencida, "dias": dias,
+    desde = a_fecha(h.get("reabierto_el") or h.get("alta"))
+    limite = (desde + _dt.timedelta(days=tope)).isoformat() if desde and tope is not None else ""
+    return {"texto": texto + (" · VENCIDA" if vencida else ""), "limite": limite, "nueva": nueva, "no_consta_nueva": sin_constar, "vencida": vencida, "dias": dias,
             "primera_vez": h.get("primera_vez", ""), "ultima_vez": h.get("ultima_vez", ""),
             "estado": h["estado"], "sin_comprobar_desde": sin, "motivo_sin_comprobar": h.get("motivo_sin_comprobar", ""),
             "responsable": str(h.get("responsable") or ""), "nota": str(h.get("nota") or ""),
@@ -553,6 +558,12 @@ def actualizar(est: Dict, recs: List[Dict], comprobar: Callable[[Dict], Tuple[Op
             h = todos[clave] = {"clave": clave, "estado": ABIERTO, "motivo": "", "caduca": "", "responsable": "",
                                 "nota": "", "tique": "", "alta": momento,
                                 "primera_vez": min(desde, momento) if desde else momento, **todos.get(clave, {})}
+        elif h["estado"] == RESUELTO and h.get("cerrado_con") and h.get("tipo") in YA_PASADOS:
+            porque = _empeora(h["cerrado_con"], _foto(r), "se cerró")
+            if not porque:
+                h["ultima_comprobacion"] = visto
+                continue
+            _abrir(h, momento, porque)
         elif h["estado"] == RESUELTO:
             # Si se cerró a mano DESPUÉS de este escaneo, los datos son anteriores al
             # arreglo y no lo desmienten.
@@ -627,7 +638,9 @@ def resumen(est: Dict, fecha: str, referencia: str, avisos: List[str] = None) ->
     corto = ("clave", "titulo", "resumen", "motivo", "caduca", "responsable", "resuelto_el", "resuelto_por", "primera_vez")
     resueltos = [{k: h.get(k, "") for k in corto} for h in hs
                  if h["estado"] == RESUELTO and str(h.get("resuelto_el") or "")[:10] > (referencia or "")
-                 and not str(h.get("resuelto_por", "")).startswith("aviso puntual")]
+                 and not str(h.get("resuelto_por", "")).startswith("aviso puntual")
+                 # A quien ya se avisó no se le vuelve a nombrar, ni siquiera entre lo cerrado.
+                 and not (h.get("cerrado_con") and h.get("tipo") in YA_PASADOS)]
     dias = [_dias(h.get("reabierto_el") or h.get("primera_vez"), fecha) for h in abiertos]
     return {"referencia": referencia, "abiertas": len(abiertos),
             "nuevas": sum(1 for h in abiertos if _recien(h, referencia) and not h.get("no_consta_nueva")),
@@ -666,6 +679,25 @@ def para_informe(recs: List[Dict], output_dir: str, comprobar: Callable[[Dict], 
         return recs
     return [{k: v for k, v in r.items() if k != "partes"} for r in activas
             if not r.get("arrastrada") or r.get("dominios") == [dominio]]
+
+
+def sin_atendidas(personas: List[Dict], output_dir: str = "", est: Dict = None) -> List[Dict]:
+    """La lista de personas a avisar sin los avisos que alguien ya cerró a mano. Una alarma
+    nueva de la misma persona, o un equipo suyo infectado, sí sale."""
+    if est is None:
+        try:
+            est = cargar(output_dir)
+        except EstadoIlegible:
+            return personas
+    out = []
+    for p in personas:
+        h = est["hallazgos"].get(f"credencial:{p.get('correo')}") or {}
+        cerradas = set((h.get("cerrado_con") or {}).get("elementos") or []) if h.get("estado") == RESUELTO else set()
+        quedan = [m for m in p.get("motivos") or [] if m.get("tipo") != "credencial_publicada"
+                  or " ".join(str(m.get("detalle") or "").split()[:2]) not in cerradas]
+        if quedan or not p.get("motivos"):
+            out.append({**p, "motivos": quedan})
+    return out
 
 
 # ============================================================
@@ -760,7 +792,7 @@ def main(argv: List[str] = None) -> int:
                     h["tique"] = args.tique
             elif args.orden == "cerrar":
                 h.update({"estado": RESUELTO, "motivo": args.motivo, "resuelto_el": ahora,
-                          "resuelto_por": f"cerrado a mano: {args.motivo}"})
+                          "resuelto_por": f"cerrado a mano: {args.motivo}", "cerrado_con": _foto(h)})
             else:
                 _abrir(h, ahora, "reabierto a mano")
             guardar(args.outputs, est)

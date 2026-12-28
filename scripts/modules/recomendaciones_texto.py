@@ -436,6 +436,9 @@ def sin_personas(comprobacion: Optional[Dict]) -> str:
     """Qué decir cuando no hay a quién avisar. Solo tranquiliza si se ha mirado de verdad."""
     c = comprobacion or {}
     hechos = c.get("consultados") or 0
+    if c.get("ya_avisadas"):
+        return (f"Nadie nuevo a quien avisar. {c['ya_avisadas']} persona(s) con un aviso ya cerrado no se repiten; volverán a "
+                "salir si aparece una alarma distinta.")
     if not hechos:
         return ("No se ha comprobado ningún correo: la herramienta no conoce ninguno de este dominio o la fuente no "
                 "contestó. Pon los de la plantilla en MONITOR_EMAILS.")
@@ -639,6 +642,9 @@ def escribir_carpeta(recs: List[Dict], destino: str, fecha: str, dominios: List[
         f"Para dárselo a una IA: informe_{fecha}/PARA_LA_IA.md, con los correos tapados.", "",
         f"  recomendaciones_{fecha}.html   Arriba: qué hacer hoy, qué ha cambiado y qué no se ha podido comprobar.",
         "                                 Debajo, todas las acciones, con filtro por equipo.",
+        *([f"  TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx",
+           "                                 El Excel para repartir: una hoja por equipo y otra con cada máquina o fichero."]
+          if os.path.isfile(os.path.join(destino, f"TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx")) else []),
         "  00_TODAS.md                    Lo mismo en texto, para pegar en un ticket.",
         # Solo lo que de verdad se ha escrito.
         *(["  PERSONAS_A_AVISAR.md           A quién hay que escribir hoy, por qué, y el mensaje listo para enviar."]

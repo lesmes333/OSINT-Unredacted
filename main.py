@@ -1258,7 +1258,10 @@ def _fase_personas(rec: dict, args, lote: Lote) -> None:
                     ui.warn(f"Segunda pasada de brechas: {_limpio(e)}")
             if correos and con_dw:
                 tr["infostealer_correos"] = personas.infostealer_por_correo(correos, cache_dir=args.output_dir)
-            tr["personas_a_avisar"] = personas.personas_a_avisar(tr)
+            from scripts.modules import hallazgos
+            todas = personas.personas_a_avisar(tr)
+            tr["personas_a_avisar"] = hallazgos.sin_atendidas(todas, args.output_dir)
+            tr["personas_ya_avisadas"] = len(todas) - len(tr["personas_a_avisar"])
             tr["clientes_sin_identificar"] = personas.clientes_sin_identificar(tr)
         ic = tr.get("infostealer_correos") or {}
         ui.info(f"Personas a avisar: {len(tr['personas_a_avisar'])} "
@@ -1855,7 +1858,7 @@ def _cerrar_lote(args, lote: Lote, registros: list) -> None:
         try:
             from scripts.recomendaciones import generar
             with tiempos.fase("recomendaciones"):
-                r = generar(args.output_dir, fecha)
+                r = generar(args.output_dir, fecha, red=True)
             for a in r.get("avisos") or []:
                 ui.warn(_limpio(a))
             if r.get("status") == "ok":

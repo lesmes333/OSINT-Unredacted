@@ -334,7 +334,7 @@ class TestExcel(_ConCarpeta):
         hz.guardar(self.dir, est)
         t = self._tareas()
         f = t["viejo.ejemplo.com"]
-        self.assertEqual((f["Estado"], f["Responsable"], f["Comentario"]), ("en curso", "Ana", "pedido · tique T-1"))
+        self.assertEqual((f["Estado"], f["Responsable"], f["Comentario"]), ("en curso", "Ana", "pedido, tique T-1"))
         self.assertEqual(f["Clave en hallazgos.json"], f"dns_borrar:{DOM}")
         self.assertEqual((t["cert"]["Estado"], t["cert"]["Comentario"]), ("aceptado hasta el 31-01-2099", "se apaga"))
         self.assertEqual((t["duda.ejemplo.com"]["Estado"], t["duda.ejemplo.com"]["Clave en hallazgos.json"]), ("abierto", ""))

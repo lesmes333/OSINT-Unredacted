@@ -616,7 +616,9 @@ class Informe:
                                self.dw.get("breaches")) if self.dw else estado.consulta(estado.NO_COMPROBADO,
                                        "sin datos")
             completo = c is not None and c["estado"] == estado.OK and brechas["estado"] == estado.OK
-            bloques.append(P("Ningún correo corporativo conocido aparece comprometido." if completo else
+            ya = _n(self.ti.get("personas_ya_avisadas"))
+            bloques.append(P(f"Nadie nuevo a quien avisar. {ya} persona(s) con un aviso ya cerrado no se repiten." if ya else
+                             "Ningún correo corporativo conocido aparece comprometido." if completo else
                              "Ningún correo corporativo aparece comprometido en lo que se ha podido comprobar, que no es todo."))
         if c is not None:
             bloques.append(P(f"Correos corporativos comprobados contra la fuente de infostealers: {_n(ic.get('consultados'))}. "

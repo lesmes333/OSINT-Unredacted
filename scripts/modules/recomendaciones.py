@@ -1875,6 +1875,19 @@ def componer(ficha: Dict, piezas: List[Dict]) -> Dict:
     return r
 
 
+def _no_instalar_el_expuesto(por_clave: Dict[str, Dict]) -> None:
+    """El certificado renovado no vale para sustituir a otro si su clave está en el código:
+    la ficha del caducado no puede pedir que se instale el que otra ficha manda revocar."""
+    expuestos = [c.split(":", 1)[1].rsplit(":", 1) for c in por_clave if c.startswith("clave_cert:")]
+    for r in por_clave.values():
+        if r["tipo"] not in ("cert_caducado", "cert_por_caducar"):
+            continue
+        for cn, caduca in expuestos:
+            inicio = f"Ya hay uno renovado de «{cn}» (caduca el {caduca})"
+            r["evidencia"] = [f"No instalar el renovado de «{cn}» (caduca el {caduca}): su clave privada está en el código. "
+                              f"Emitir uno con otra clave e instalar ese." if e.startswith(inicio) else e for e in r["evidencia"]]
+
+
 def fusionar(listas: List[List[Dict]]) -> List[Dict]:
     """Une las recomendaciones de varios dominios: la misma (por clave) es UNA,
     con la evidencia y los dominios de todos. Ordena por plazo."""
@@ -1892,6 +1905,7 @@ def fusionar(listas: List[List[Dict]]) -> List[Dict]:
         por_clave[clave].pop("partes", None)
         if len(suyas) > 1:
             por_clave[clave]["partes"] = list(suyas.values())
+    _no_instalar_el_expuesto(por_clave)
     return ordenar(list(por_clave.values()))
 
 

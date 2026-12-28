@@ -45,6 +45,7 @@ ESTADOS: "OrderedDict[str, Tuple[int, str, str, str, str]]" = OrderedDict([
 ])
 ACCIONABLES = ("BORRAR", "CERT", "ARREGLAR", "REVISAR")
 PRIORIDADES = {"URGENTE": 0, "ALTA": 1, "MEDIA": 2, "BAJA": 3, "": 4}
+NOMBRE_PRIORIDAD = {"URGENTE": "Crítica", "ALTA": "Alta", "MEDIA": "Media", "BAJA": "Baja"}     # la escala de todos los Excel
 COLOR_PRIORIDAD = {"URGENTE": "FF7C80", "ALTA": "F8CBAD", "MEDIA": "FFE699", "BAJA": "E7E6E6"}
 ENTORNOS = {"produccion": "Producción", "desarrollo": "Pruebas / desarrollo",
             "preproduccion": "Preproducción", "": "—"}
@@ -671,6 +672,7 @@ def _tabla(ws, r0: int, cabeceras: List[str], anchos: List[int], filas: List[lis
         if color_prioridad is not None and fila[color_prioridad] in COLOR_PRIORIDAD:
             c = ws.cell(row=r, column=color_prioridad + 1)
             c.fill, c.font = e["fill"](COLOR_PRIORIDAD[fila[color_prioridad]]), e["negrita"]
+            c.value = NOMBRE_PRIORIDAD[fila[color_prioridad]]
     for j, w in enumerate(anchos, 1):
         ws.column_dimensions[get_column_letter(j)].width = w
     ws.freeze_panes = ws.cell(row=r0 + 1, column=1)
@@ -738,11 +740,11 @@ def libro_excel(filas: List[Dict], titulo: str, novedades: Optional[List[list]] 
         c = ws.cell(row=fila, column=j, value=v)
         c.font, c.alignment = e["num"], e["centro"]
     fila += 2
-    ws.cell(row=fila, column=1, value=f"Lo primero ({len(r['urgentes'])} tareas urgentes o de prioridad alta)"
+    ws.cell(row=fila, column=1, value=f"Lo primero ({len(r['urgentes'])} tareas de prioridad crítica o alta)"
             if r["urgentes"] else "No hay nada urgente").font = e["h2"]
     for t in r["urgentes"][:15]:
         fila += 1
-        c = ws.cell(row=fila, column=1, value=f"{t['prioridad']} · {t['que_hacer']}")
+        c = ws.cell(row=fila, column=1, value=f"{NOMBRE_PRIORIDAD[t['prioridad']]}: {t['que_hacer']}")
         c.font, c.fill, c.alignment = e["negrita"], e["fill"](COLOR_PRIORIDAD[t["prioridad"]]), e["wrap"]
         c = ws.cell(row=fila, column=2, value=f"{t['host']} — {t['frase']}  →  {t['accion']}")
         c.font, c.alignment = e["txt"], e["wrap"]
@@ -754,7 +756,8 @@ def libro_excel(filas: List[Dict], titulo: str, novedades: Optional[List[list]] 
     fila += 2
     ws.cell(row=fila, column=1, value="Cómo usar este Excel").font = e["h2"]
     for texto in (
-        "Pestaña «Tareas»: la lista de trabajo. Solo lo que requiere que alguien haga algo, lo más urgente arriba.",
+        "Este Excel es el mapa de nombres y certificados. Las tareas de todo el escaneo, por equipo, están en TAREAS_SISTEMAS_Y_DESARROLLO.",
+        "Pestaña «Tareas»: lo que hay que hacer con los nombres. Solo lo que requiere que alguien haga algo, lo más urgente arriba.",
         "Pestaña «Mapa completo»: TODOS los nombres, uno por fila. Usa el filtro de la columna «Qué hacer».",
         "Pestaña «Borrar»: los nombres muertos que siguen en el DNS, listos para copiar en un ticket.",
         "Pestaña «Certificados»: todos los certificados vistos, del que antes caduca al que más dura.",
@@ -894,6 +897,14 @@ def escribir_excel_dominio(ruta: str, inventario: Dict, higiene: Dict, dominio: 
 
 def guardar_excel(wb, ruta: str) -> None:
     """Guarda el libro entero o deja el que hubiera (nunca un Excel a medias)."""
+    from .enlaces import limpio
+    for ws in wb:
+        for fila in ws.iter_rows():
+            for c in fila:
+                if isinstance(c.value, str) and not c.value.isascii():
+                    tipo = c.data_type          # al escribir, openpyxl tomaría por fórmula un texto que empiece por «=»
+                    c.value = limpio(c.value).replace("•", "-")
+                    c.data_type = tipo
     memoria = io.BytesIO()
     wb.save(memoria)
     escribir_atomico(ruta, memoria.getvalue())

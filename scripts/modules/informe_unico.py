@@ -420,11 +420,12 @@ def _tarea(a: Dict) -> str:
 
 def _otros_html(outputs: str, destino: str, fecha: str, dominios: List[str]) -> str:
     """Los demás ficheros del día que existan, con enlace relativo."""
-    fijos = [(f"recomendaciones_{fecha}/PERSONAS_A_AVISAR.md", "Personas a avisar", "a quién escribir y el mensaje ya redactado"),
+    fijos = [(f"recomendaciones_{fecha}/TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx", "Excel de tareas", "una hoja para Sistemas y otra para Desarrollo"),
+             (f"recomendaciones_{fecha}/PERSONAS_A_AVISAR.md", "Personas a avisar", "a quién escribir y el mensaje ya redactado"),
              (f"recomendaciones_{fecha}/CODIGO_DE_LA_ORGANIZACION.md", "Código de la organización", "claves y ficheros sensibles en los repositorios"),
              (f"inventario_unificado_{fecha}/inventario_unificado_{fecha}.html", "Inventario", "todos los nombres y máquinas, uno por uno"),
              (f"inventario_unificado_{fecha}/mapa_dns_{fecha}.html", "Mapa DNS", "qué hacer con cada nombre"),
-             (f"inventario_unificado_{fecha}/resumen_dns_{fecha}.xlsx", "Resumen DNS en Excel", "para repartir el trabajo")]
+             (f"inventario_unificado_{fecha}/resumen_dns_{fecha}.xlsx", "Mapa DNS en Excel", "todos los nombres y certificados, para filtrar")]
     for d in dominios:
         base = d.replace(".", "_")
         carpetas = sorted(n for n in os.listdir(outputs) if re.fullmatch(re.escape(f"{base}_{fecha}") + r"_\d{2}h\d{2}", n)) if os.path.isdir(outputs) else []

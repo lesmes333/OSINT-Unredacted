@@ -31,7 +31,7 @@ from typing import Dict, List, Optional
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
-from scripts.modules import comprobar_correos as cc, estado, personas as mod_personas, vigilancia as vig  # noqa: E402
+from scripts.modules import comprobar_correos as cc, estado, hallazgos, personas as mod_personas, vigilancia as vig  # noqa: E402
 from scripts.modules.informe_bloques import md  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402
 
@@ -69,6 +69,9 @@ def cargar(outputs: str, fecha: str) -> Dict:
             continue
         d = _json(ruta)
         if d.get("dominio_analizado"):
+            threat = d.get("threat_intel") or {}
+            threat["personas_a_avisar"] = hallazgos.sin_atendidas(
+                threat.get("personas_a_avisar") or mod_personas.personas_a_avisar(threat), outputs)
             datos["dominios"][d["dominio_analizado"]] = d
             # Si la lista se ejecutó dentro del escaneo y no hay pasada propia, vale esa.
             v = (d.get("threat_intel") or {}).get("vigilancia") or {}
@@ -332,7 +335,7 @@ def bloques(datos: Dict) -> List:
     halladas: Dict[str, Dict] = {}
     for d in (datos.get("dominios") or {}).values():
         threat = d.get("threat_intel") or {}
-        for p in threat.get("personas_a_avisar") or mod_personas.personas_a_avisar(threat):
+        for p in threat.get("personas_a_avisar") or []:
             ya = halladas.setdefault(p["correo"], {**p, "motivos": []})
             ya["motivos"] += [m for m in p.get("motivos") or [] if m not in ya["motivos"]]
     if halladas:

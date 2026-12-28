@@ -33,7 +33,7 @@ from urllib.parse import quote
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
-from scripts.modules import hallazgos as hz, informe_unico, recomendaciones as rec  # noqa: E402
+from scripts.modules import excel_tareas, hallazgos as hz, informe_unico, recomendaciones as rec, versiones  # noqa: E402
 from scripts.modules.utils import motivo_de_red  # noqa: E402
 
 _RE_CARPETA = re.compile(r"^(?P<dom>.+)_(?P<fecha>\d{2}-\d{2}-\d{4})_(?P<hora>\d{2}h\d{2})$")
@@ -169,18 +169,18 @@ def _es_el_ultimo(pasadas: Dict, fecha: str) -> bool:
     return hz.a_fecha(fecha) >= max(filter(None, map(hz.a_fecha, pasadas)), default=hz.a_fecha(fecha))
 
 
-def generar(outputs: str, fecha: str, destino: str = None) -> Dict:
+def generar(outputs: str, fecha: str, destino: str = None, red: bool = False) -> Dict:
     """Escribe la carpeta del día y después confirma el estado de los hallazgos. Con
     `destino` no escribe nada en `outputs`."""
     if not hz.a_fecha(fecha):
         return {"status": "sin_informes", "fecha": fecha}
     if destino:
-        return _generar(outputs, fecha, destino, confirmar=False)
+        return _generar(outputs, fecha, destino, confirmar=False, red=red)
     with hz.bloqueo(outputs):
-        return _generar(outputs, fecha, os.path.join(outputs, f"recomendaciones_{fecha}"), confirmar=True)
+        return _generar(outputs, fecha, os.path.join(outputs, f"recomendaciones_{fecha}"), confirmar=True, red=red)
 
 
-def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
+def _generar(outputs: str, fecha: str, destino: str, confirmar: bool, red: bool = False) -> Dict:
     pasadas = _pasadas(outputs)
     avisos: List[str] = []
     informes = _informes(outputs, pasadas.get(fecha, {}), fecha, avisos)
@@ -228,7 +228,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
 
     # Estado de cada hallazgo: se calcula ahora y se graba al final.
     momento = _momento(informes, fecha)
-    est, seg = None, {}
+    est, seg, previo = None, {}, None
     try:
         previo = hz.cargar(outputs) if os.path.isfile(hz.ruta(outputs)) \
             else _sembrar(outputs, pasadas, fecha, codigo, historico)
@@ -261,7 +261,21 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
         portada["no_pedido"].append(falta)
     propuestas = [v for v in map(rec.sin_vigilar, informes.values()) if v is not None]
     sin_vigilar = list({f["dominio"]: f for v in propuestas for f in v}.values()) if propuestas else None
-    lista_personas = sorted(personas.values(), key=lambda p: (p.get("gravedad", 9), p["correo"]))
+    lista_personas = sorted(hz.sin_atendidas(list(personas.values()), est=est or previo or hz.vacio()), key=lambda p: (p.get("gravedad", 9), p["correo"]))
+    if len(lista_personas) < len(personas):
+        comprobacion = {**comprobacion, "ya_avisadas": len(personas) - len(lista_personas)}
+    mod, excel = None, os.path.join(destino, excel_tareas.nombre(fecha))
+    try:
+        mod = informe_unico.construir(recs, informes, fecha, rec.GUIAS, rec.PLAZOS, rec.cobertura, portada=portada, seguimiento=seg,
+                                      personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion))
+        programas = [a["objeto"].rpartition(" ")[0] for a in mod["acciones"] if a["tipo"] == "software_vulnerable"]
+        cache = versiones.refrescar(programas, outputs) if red and programas else versiones.leer(outputs)
+        os.makedirs(destino, mode=0o700, exist_ok=True)
+        excel_tareas.escribir(excel, excel_tareas.construir(mod, recs, informes, codigo, cache))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
+        seg["avisos"].append(f"No se ha podido escribir el Excel de tareas ({type(e).__name__}: {motivo_de_red(e, 120)}).")
+        if os.path.isfile(excel):       # el de una pasada anterior del día ya no vale
+            os.remove(excel)
     rutas = rec.escribir_carpeta(recs, destino, fecha, list(informes), personas=lista_personas,
                                  clientes=clientes, comprobacion=comprobacion, codigo=codigo, de_lista=de_lista,
                                  seguimiento=seg, portada=portada,
@@ -270,8 +284,8 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
     try:
         # Con --destino es una prueba: va dentro de esa carpeta y no se toca el enlace al último.
         rutas += informe_unico.escribir(
-            informe_unico.construir(recs, informes, fecha, rec.GUIAS, rec.PLAZOS, rec.cobertura, portada=portada, seguimiento=seg,
-                                    personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion)),
+            mod or informe_unico.construir(recs, informes, fecha, rec.GUIAS, rec.PLAZOS, rec.cobertura, portada=portada, seguimiento=seg,
+                                           personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion)),
             outputs, os.path.join(outputs, f"informe_{fecha}") if confirmar else os.path.join(destino, "informe"),
             ultimo=confirmar and _es_el_ultimo(pasadas, fecha))
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
@@ -289,7 +303,7 @@ def main() -> int:
     ap.add_argument("--outputs", default=os.path.join(RAIZ, "outputs"))
     ap.add_argument("--destino", help="escribir en esta carpeta y no tocar hallazgos.json (para probar)")
     args = ap.parse_args()
-    r = generar(args.outputs, args.fecha, args.destino)
+    r = generar(args.outputs, args.fecha, args.destino, red=True)
     for a in r.get("avisos") or []:
         print(f"[!] {a}")
     if r["status"] != "ok":
