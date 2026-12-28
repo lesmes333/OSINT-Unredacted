@@ -151,10 +151,10 @@ class TestContrasenas(unittest.TestCase):
         self.assertEqual((i["md5"], i["sha256"], i["dominios"]), ({md5}, {sha256}, {"malo.example"}))
 
     def test_un_texto_hostil_no_dispara_el_tiempo(self):
-        t0 = time.monotonic()
+        t0 = time.process_time()
         for t in ("a" * 20000, "a." * 10000, "password" * 2500, "a:b.co " * 3000, "a1:b.co|" * 2500, "1:" * 10000):
             ioc_extractor.extract_iocs(t)
-        self.assertLess(time.monotonic() - t0, 3)
+        self.assertLess(time.process_time() - t0, 3)
 
 
 class TestPivot(unittest.TestCase):
