@@ -151,10 +151,15 @@ class TestContrasenas(unittest.TestCase):
         self.assertEqual((i["md5"], i["sha256"], i["dominios"]), ({md5}, {sha256}, {"malo.example"}))
 
     def test_un_texto_hostil_no_dispara_el_tiempo(self):
-        t0 = time.process_time()
-        for t in ("a" * 20000, "a." * 10000, "password" * 2500, "a:b.co " * 3000, "a1:b.co|" * 2500, "1:" * 10000):
-            ioc_extractor.extract_iocs(t)
-        self.assertLess(time.process_time() - t0, 3)
+        """Cuatro veces más texto, unas cuatro veces más tiempo. Con una expresión que se dispare serían 16 o más.
+        Un tope en segundos dependía de lo rápida y ocupada que estuviera la máquina."""
+        def tarda(n):
+            t0 = time.process_time()
+            for t in ("a", "a.", "password", "a:b.co ", "a1:b.co|", "1:"):
+                ioc_extractor.extract_iocs(t * (n // len(t)))
+            return time.process_time() - t0
+        corto = min(tarda(5000), tarda(5000))
+        self.assertLess(tarda(20000), corto * 10)
 
 
 class TestPivot(unittest.TestCase):
