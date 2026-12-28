@@ -314,19 +314,27 @@ class TestSegundaPasada(BaseDescubrimiento):
         self.assertEqual(d.codigo_sin_comprobar, [f"lento.{DOM}"])
 
     def test_segundo_nivel_salta_zonas_mudas_y_no_va_en_serie(self):
+        cerrojo, a_la_vez, tope = threading.Lock(), 0, 0
+
         def tabla(x):
+            nonlocal a_la_vez, tope
             if x.endswith("mudo.ejemplo.com"):
                 return "mudo"
-            time.sleep(0.05 if len(x.split(".")[0]) == 16 else 0)
+            if len(x.split(".")[0]) == 16:             # la pregunta por un nombre inventado, una por zona
+                with cerrojo:
+                    a_la_vez += 1
+                    tope = max(tope, a_la_vez)
+                time.sleep(0.05)
+                with cerrojo:
+                    a_la_vez -= 1
             return [IP] if x == f"api.z1.{DOM}" else "nx"
         d = self.descubridor(tabla)
         for i in range(12):
             d._add(f"x.z{i}.{DOM}", "crt.sh")
         d._add(f"x.mudo.{DOM}", "crt.sh")
-        t0 = time.monotonic()
         candidatos, nuevos = d.query_segundo_nivel()
         self.assertEqual(nuevos, 1)
-        self.assertLess(time.monotonic() - t0, 1.2)   # en serie serían 13 × 0,1 s más los candidatos
+        self.assertGreater(tope, 1)   # en serie sería 1; contar no depende de lo cargada que esté la máquina
         self.assertFalse([p for p in d.falso.preguntas if p == f"www.mudo.{DOM}"])
         self.assertEqual(d.consulta_pasos["segundo_nivel"]["estado"], estado.PARCIAL)
         self.assertIn("mudo.ejemplo.com", d.source_status["segundo_nivel"])
