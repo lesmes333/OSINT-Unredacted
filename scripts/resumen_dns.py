@@ -43,7 +43,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
-from scripts.modules import mapa_dns  # noqa: E402
+from scripts.modules import informe_unico, mapa_dns  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402
 OUTPUTS = os.path.join(RAIZ, "outputs")
 
@@ -593,6 +593,8 @@ def main() -> int:
     escribir_atomico(html, mapa_dns.html_pagina(
         d["mapa"], f"Mapa DNS de {' + '.join(d['dominios'])}",
         f"Escaneo del {args.fecha} · qué hay que hacer con cada nombre, explicado para cualquiera"))
+    if not args.destino:
+        informe_unico.poner_al_dia(OUTPUTS, args.fecha, d["dominios"])
     print(f"[+] {xlsx}")
     print(f"[+] {html}")
     print(f"[+] {txt}")

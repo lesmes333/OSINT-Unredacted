@@ -22,7 +22,7 @@ import os
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import estado
+from . import enlaces, estado
 from .informe_bloques import (Aviso, Cod, Crudo, Enl, Eti, Gris, H, Ir, Jun, Lin, Neg, Nota, P, Pleg, Puntos, Seccion,
                               Tabla, grafo, pagina, texto_plano)
 from .diffing import nombres_nuevos
@@ -2061,6 +2061,6 @@ class ReportGenerator:
                    "Primero lo que hay que hacer; el detalle va plegado debajo.")
         filename = filename or self._ruta("informe", "html")
         escribir_atomico(filename, pagina(f"Informe OSINT de {inf.domain}", meta, inf.portada(), inf.tarjetas(),
-                                          inf.detalle()))
+                                          inf.detalle(), enlaces.ips_de({"discovery": discovery_data, "threat_intel": threat_data})))
         print(f"[✓] Informe HTML guardado en: {filename}")
         return filename

@@ -23,6 +23,7 @@ from collections import Counter, OrderedDict
 from html import escape
 from typing import Dict, List, Optional, Tuple
 
+from . import enlaces
 from .utils import escribir_atomico
 
 # código → (orden, qué hacer, color Excel, color web, explicación para cualquiera)
@@ -585,7 +586,7 @@ def html_bloque(filas: List[Dict], titulo: str = "Qué hay que hacer con cada no
     urg = ""
     if r["urgentes"]:
         items = "".join(
-            f"<li><b>{escape(t['host'])}</b> — {escape(t['frase'])} <span class='q'>→ {escape(t['accion'])}</span></li>"
+            f"<li><b>{escape(t['host'])}</b> — {escape(t['frase'])} <br><span class='q'>Qué hacer: {escape(t['accion'])}</span></li>"
             for t in r["urgentes"][:12])
         mas = (f"<p class='m-sub'>… y {len(r['urgentes']) - 12} más en la tabla.</p>" if len(r["urgentes"]) > 12 else "")
         urg = f"<div class='m-urg'><h3>Lo primero ({len(r['urgentes'])})</h3><ol>{items}</ol>{mas}</div>"
@@ -617,19 +618,19 @@ def html_bloque(filas: List[Dict], titulo: str = "Qué hay que hacer con cada no
 
 def html_pagina(filas: List[Dict], titulo: str, subtitulo: str = "") -> str:
     """Página HTML completa (para el mapa unificado). Clara u oscura según el sistema."""
-    return f"""<!doctype html><html lang="es"><head><meta charset="utf-8">
+    ips = enlaces.ips_de({"discovery": {"inventario": {"activos": [{"ips": re.split(r"[\s,]+", str(f.get("ip") or ""))} for f in filas]}}})
+    return enlaces.acabar(f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(titulo)}</title>
 <style>
-:root{{--bg:#f6f8fa;--panel:#fff;--panel2:#f6f8fa;--border:#d0d7de;--txt:#1f2328;--muted:#656d76}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--border:#2d3543;--txt:#e6edf3;--muted:#8b949e}}}}
-body{{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;line-height:1.5}}
+{enlaces.paleta(bg="papel", panel="hoja", panel2="hoja2", border="raya", txt="tinta", muted="gris", accent="link")}
+a{{color:var(--accent)}}body{{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;line-height:1.5}}
 main{{max-width:1500px;margin:0 auto;padding:20px 16px 60px}}
 h1{{font-size:24px;margin:0 0 2px}} .sub{{color:var(--muted);margin:0 0 18px}}
 section{{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px 20px}}
 h2{{margin:0 0 12px;font-size:19px}}
 </style></head><body><main><h1>{escape(titulo)}</h1><p class="sub">{escape(subtitulo)}</p>
 {html_bloque(filas)}
-</main></body></html>"""
+</main></body></html>""", ips)
 
 
 # ============================================================

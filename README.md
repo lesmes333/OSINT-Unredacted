@@ -20,15 +20,15 @@ Alguien las va a encontrar. **OSINT-Unredacted las encuentra antes y te dice qu�
 # SIN COMPROBAR  urlscan.io no ha contestado: no sé si hay algo
 ```
 
-Cada línea trae su ficha: la prueba, a quién le toca y los pasos para arreglarlo.
+Cada línea trae su ficha: la prueba, a quién le toca, los pasos para arreglarlo y los enlaces para que lo compruebes tú.
 
 <details>
-<summary><b>Ver la ficha de verdad</b></summary>
+<summary><b>Ver el informe de verdad</b></summary>
 <br>
 
-<img src="assets/tareas.png" alt="Página de tareas con lo que hay que hacer hoy, lo que ha cambiado y lo que no se ha podido comprobar" width="100%">
+<img src="assets/informe.png" alt="Portada del informe con lo urgente, las cifras y los dos dominios comparados" width="100%">
 
-<img src="assets/inventario.png" alt="Inventario de máquinas con su entorno, puertos, certificado y nivel de riesgo" width="100%">
+<img src="assets/ficha.png" alt="Una tarea abierta: por qué importa, qué se ha visto, los pasos y los enlaces a las fuentes" width="100%">
 
 Los datos de las imágenes son inventados.
 
@@ -46,7 +46,9 @@ source venv/bin/activate
 python main.py -d ejemplo.com -y
 ```
 
-Cambia `ejemplo.com` por tu dominio. Al acabar, abre el `.html` que hay en `outputs/recomendaciones_<fecha>/`.
+Cambia `ejemplo.com` por tu dominio. Al acabar, abre `outputs/ULTIMO_INFORME.html`: una sola página con todos tus dominios juntos.
+
+¿Prefieres preguntárselo a una IA? Dale `PARA_LA_IA.md`, que está al lado. Va con los correos tapados.
 
 No hace falta ninguna clave. Con [las gratuitas](.env.example) encuentra más cosas. En Windows, [instálalo a mano](docs/GUIA.md#instalación).
 

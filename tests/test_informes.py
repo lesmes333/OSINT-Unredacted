@@ -365,7 +365,7 @@ class TestInforme(ConCarpeta):
     def test_hudson_rock_sin_respuesta_ensena_el_ultimo_dato(self):
         for t in self.generar(*todo_falla()):
             self.assertIn("Hudson Rock no ha contestado", t)
-            self.assertIn("del 2026-01-03: 2 empleado(s) y 5 usuario(s)", t)
+            self.assertRegex(t, r"del (2026-01-03: 2 empleado\(s\) y 5 usuario\(s\)|03/01/2026: 2 empleados y 5 usuarios)")
 
     def test_un_informe_antiguo_no_da_por_nuevos_nombres_que_no_existen(self):
         cambios = {"status": "ok", "previo_timestamp": "2026-01-01", "subdominios_nuevos": ["vivo.ejemplo.com", "muerto.ejemplo.com"]}
@@ -459,7 +459,7 @@ class TestSecciones(ConCarpeta):
     def test_los_cve_de_shodan_sin_verificar_no_van_en_rojo(self):
         _, html = self.generar({}, {"shodan": {"status": "ok", "ports": [], "vulnerabilities": ["CVE-2020-0001"]}})
         self.assertNotIn("CVE verificados", html)
-        self.assertRegex(html, r"sin verificar \(1\): CVE-2020-0001")
+        self.assertRegex(html, r"sin verificar \(1\): <a [^>]+>CVE-2020-0001")
 
     def test_cve_por_probabilidad_y_exploit_sin_comprobar(self):
         disc, threat, *_ = completo()
@@ -546,7 +546,7 @@ class TestDatosQueNoSalian(ConCarpeta):
         for t in self.generar(disc, threat, recs=[]):
             self.assertIn("Foro B", t)
             self.assertIn("captcha", t)
-            self.assertIn("código leído el 2026-01-01", t)
+            self.assertRegex(t, "código leído el (2026-01-01|01/01/2026)")
 
 
 class TestFicheros(ConCarpeta):

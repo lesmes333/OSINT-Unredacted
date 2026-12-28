@@ -242,9 +242,15 @@ Y por cada día, con todos los dominios juntos:
 
 | Carpeta | Contenido |
 |---|---|
-| `recomendaciones_<fecha>/` | **Lo primero que hay que abrir** (`recomendaciones_<fecha>.html`): qué hacer hoy, qué ha cambiado y qué no se pudo comprobar. Una ficha por acción, un fichero por equipo, `PERSONAS_A_AVISAR.md` y las guías generales |
+| `informe_<fecha>/` | **Lo primero que hay que abrir** (`INFORME.html`): todos los dominios en una página, con las tareas, las pruebas y un enlace a cada fuente. `PARA_LA_IA.md` es lo mismo, corto y con los correos tapados, para dárselo a un asistente; `para_la_ia.json` son los datos completos |
+| `recomendaciones_<fecha>/` | Las mismas tareas para repartir: una ficha por acción, un fichero por equipo, `PERSONAS_A_AVISAR.md` y las guías generales |
 | `inventario_unificado_<fecha>/` | Inventario de todos los dominios por máquina, `puertos_servicios`, higiene y mapa DNS conjuntos |
 | `vigilancia_<fecha>/`, `diario_<fecha>/`, `correos_<fecha>/`, `incidente_<fecha>/` | Lo de cada modo |
+
+`outputs/ULTIMO_INFORME.html` abre siempre el informe más reciente.
+
+Los informes solo enlazan a sitios conocidos (la lista está en `scripts/modules/enlaces.py`). La dirección de un volcado, un
+foro o la web de un atacante se queda en texto, para que nadie llegue ahí con un clic.
 
 En la raíz de `outputs/` quedan `intel.db` (memoria entre escaneos), `hallazgos.json` y `tiempos.json` (duración de cada
 fase). Todo se escribe con permisos solo para el propietario.
@@ -462,7 +468,7 @@ La integración continua pasa lo mismo en Python 3.12 y 3.14, busca secretos en 
 | `scripts/modules/vigilancia.py`, `diario.py`, `comprobar_correos.py`, `identidad.py`, `personas.py`, `rotacion.py` | Vigilancia y correos |
 | `scripts/modules/github_org.py`, `codigo_org.py` | Código de la organización |
 | `scripts/modules/diffing.py`, `cambios_amenazas.py`, `intel_store.py`, `entities.py` | Memoria y cambios |
-| `scripts/modules/recomendaciones.py`, `hallazgos.py`, `report.py`, `informe_bloques.py`, `ui.py` | Recomendaciones e informes |
+| `scripts/modules/recomendaciones.py`, `hallazgos.py`, `informe_unico.py`, `enlaces.py`, `report.py`, `informe_bloques.py`, `ui.py` | Recomendaciones e informes |
 | `scripts/modules/salud.py`, `diagnostics.py`, `avisos.py`, `tiempos.py` | Operación |
 | `scripts/hooks/`, `.github/workflows/` | Hooks de git e integración continua |
 

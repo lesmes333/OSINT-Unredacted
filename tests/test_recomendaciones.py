@@ -1028,8 +1028,8 @@ class TestPortada(_ConCarpeta):
             self.assertTrue(any("Código de la organización" in x for x in r["portada"][donde]), r["portada"])
             with open(os.path.join(r["destino"], "LEEME.txt"), encoding="utf-8") as fh:
                 texto = fh.read()
-            for f in re.findall(r"[\w-]+\.(?:md|html)", texto):
-                self.assertTrue(os.path.isfile(os.path.join(r["destino"], f)), f)
+            for f in re.findall(r"[\w/-]+\.(?:md|html)", texto):
+                self.assertTrue(any(os.path.isfile(os.path.join(c, f)) for c in (r["destino"], self.dir)), f)
 
     def test_una_persona_en_dos_dominios_suma_motivos(self):
         personas = {}

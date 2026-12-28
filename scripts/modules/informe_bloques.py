@@ -25,6 +25,8 @@ from html import escape
 from typing import Any, Iterable, List, Sequence
 from urllib.parse import urlsplit
 
+from . import enlaces
+
 _VIS_NETWORK_PATH = os.path.join(os.path.dirname(__file__), "..", "assets", "vis-network.min.js")
 
 
@@ -312,7 +314,7 @@ class Seccion:
         self.abierta, self.clase = abierta, clase
 
     def html(self) -> str:
-        cuerpo = "".join(b.html() for b in self.bloques)
+        cuerpo = "".join(b.html() for b in self.bloques) + enlaces.pie(self.ancla)
         if self.abierta:
             return f"<section id='{self.ancla}' class='{self.clase}'><h2>{escape(self.titulo)}</h2>{cuerpo}</section>"
         cifra = f"<span class='cifra'>{h(self.cifra)}</span>" if h(self.cifra) else ""
@@ -396,11 +398,8 @@ def grafo(nodos: List[dict], aristas: List[dict]) -> Crudo:
 # ============================================================
 # Página
 # ============================================================
-_CSS = """
-:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--border:#2d3543;--txt:#e6edf3;--muted:#9aa4af;--accent:#58a6ff;
---crit:#ff7b72;--high:#e3914b;--med:#e3c14b;--low:#56d364;--unk:#b1bac4;--cod:#0b0f14;--codtxt:#79c0ff;color-scheme:dark}
-@media (prefers-color-scheme:light){:root{--bg:#f6f8fa;--panel:#fff;--panel2:#f6f8fa;--border:#d0d7de;--txt:#1f2328;--muted:#59636e;
---accent:#0969da;--crit:#b3261e;--high:#9a4b00;--med:#7a5b00;--low:#1a7f37;--unk:#59636e;--cod:#eef1f4;--codtxt:#0550ae;color-scheme:light}}
+_CSS = enlaces.paleta(bg="papel", panel="hoja", panel2="hoja2", border="raya", txt="tinta", muted="gris", accent="link", crit="rojo", high="naranja",
+                      med="ocre", low="verde", unk="gris", cod="hoja2", codtxt="tinta") + """
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;line-height:1.5}
@@ -431,7 +430,7 @@ th{color:var(--muted);font-weight:600;font-size:12px}
 tbody tr:hover{background:var(--panel2)}
 .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
 code{background:var(--cod);padding:1px 5px;border-radius:5px;font-size:12.5px;color:var(--codtxt);overflow-wrap:anywhere}
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+a{color:var(--accent);text-underline-offset:2px}a code{color:inherit}
 .muted{color:var(--muted)}
 .badge{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11.5px;font-weight:600;color:var(--unk);border:1px solid currentColor;overflow-wrap:normal}
 .badge.crit{color:var(--crit)}.badge.high{color:var(--high)}.badge.med{color:var(--med)}.badge.low{color:var(--low)}
@@ -464,12 +463,12 @@ abrir();})();
 
 
 def pagina(titulo: str, meta: Any, portada: Iterable[Seccion], tarjetas: Iterable[tuple],
-           detalle: Iterable[Seccion]) -> str:
-    """Página completa. `tarjetas`: (rótulo, valor, ancla, aclaración)."""
+           detalle: Iterable[Seccion], ips: Iterable[str] = ()) -> str:
+    """Página completa. `tarjetas`: (rótulo, valor, ancla, aclaración). `ips`: las que se enlazan."""
     cards = "".join(
         f"<a class='card' href='#{escape(a)}' title='{escape(str(nota))}'><div class='num{'' if str(v)[:1].isdigit() else ' txt'}'>"
         f"{escape(str(v))}</div><div class='lbl'>{escape(t)}</div></a>" for t, v, a, nota in tarjetas)
-    return ("<!DOCTYPE html>\n<html lang='es'><head><meta charset='utf-8'>"
+    return enlaces.acabar("<!DOCTYPE html>\n<html lang='es'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='referrer' content='no-referrer'>"
             f"<title>{escape(titulo)}</title><style>{_CSS}</style></head><body><div class='wrap'>"
             f"<header><h1>{escape(titulo)}</h1><div class='meta'>{h(meta)}</div></header>"
@@ -477,4 +476,4 @@ def pagina(titulo: str, meta: Any, portada: Iterable[Seccion], tarjetas: Iterabl
             + (f"<div class='cards'>{cards}</div>" if cards else "")
             + "".join(s.html() for s in detalle)
             + "<footer>OSINT-Unredacted. Inventario y exposición de activos.</footer></div>"
-            f"<script>{_JS}</script></body></html>")
+            f"<script>{_JS}</script></body></html>", ips)

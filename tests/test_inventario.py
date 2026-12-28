@@ -811,7 +811,7 @@ class TestUnificado(ConCarpeta):
         f = self.ejecutar()
         html = f["inventario_unificado_17-01-2026.html"]
         self.assertEqual(self.tarjeta(html, "puertos TCP"), "2")
-        self.assertEqual(self.tarjeta(html, "puertos UDP"), "—")       # no mirado, no «0»
+        self.assertEqual(self.tarjeta(html, "puertos UDP"), "-")       # no mirado, no «0»
         self.assertIn("6379", f["puertos_servicios_17-01-2026.csv"])
         numeros = [int(n) for n in re.findall(r"<h2>(\d+) ·", html)]
         self.assertEqual(numeros, list(range(1, len(numeros) + 1)))

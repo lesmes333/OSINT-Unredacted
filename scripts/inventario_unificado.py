@@ -48,7 +48,7 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUTS = os.path.join(RAIZ, "outputs")
 sys.path.insert(0, RAIZ)
 
-from scripts.modules import hosting, nmap_import  # noqa: E402
+from scripts.modules import enlaces, hosting, informe_unico, nmap_import  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402
 
 # «SIN EVALUAR» va por delante de BAJO: no saber no es lo mismo que estar bien.
@@ -824,16 +824,10 @@ def _sin_puertos(e: dict) -> str:
     return f"Puertos sin comprobar hoy ({e['estado_perfil']}) y sin nmap anterior."
 
 
-ESTILO = """
-:root{--bg:#f7f8fa;--card:#fff;--fg:#14161a;--muted:#5b6472;--line:#e3e6eb;
---acc:#2563eb;--crit:#b91c1c;--alto:#c2410c;--medio:#a16207;--bajo:#15803d;
---prod:#1d4ed8;--pre:#7c3aed;--dev:#b45309;--chip:#eef1f6;}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1116;--card:#171a21;
---fg:#e8eaee;--muted:#9aa3b2;--line:#262b35;--acc:#60a5fa;--crit:#f87171;--alto:#fb923c;
---medio:#fbbf24;--bajo:#4ade80;--prod:#60a5fa;--pre:#c084fc;--dev:#fbbf24;--chip:#1e2330;}}
-:root[data-theme=dark]{--bg:#0f1116;--card:#171a21;--fg:#e8eaee;--muted:#9aa3b2;--line:#262b35;
---acc:#60a5fa;--crit:#f87171;--alto:#fb923c;--medio:#fbbf24;--bajo:#4ade80;--prod:#60a5fa;
---pre:#c084fc;--dev:#fbbf24;--chip:#1e2330;}
+ESTILO = enlaces.paleta(bg="papel", card="hoja", fg="tinta", muted="gris", line="raya", acc="link", crit="rojo", alto="naranja", medio="ocre", bajo="verde",
+                        prod="link", pre="morado", dev="naranja", chip="hoja2") + """
+a{color:var(--acc)}.busca{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);padding:10px 13px;margin:18px 0 0}
+[hidden]{display:none!important}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,BlinkMacSystemFont,
 "Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
@@ -905,6 +899,7 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
         P.append(f"<div class='kpi'><b>{valor}</b><span>{etiqueta}</span></div>")
     P.append("</div>")
 
+    P.append("<input class='busca' type='search' placeholder='Buscar un nombre, una IP, un puerto' aria-label='Buscar en el inventario'>")
     P.append("<h2>Resumen por proveedor</h2><div class='scroll'><table><thead><tr>"
              "<th>Proveedor</th><th>Activos</th><th>IPs</th><th>Máq. propias</th>"
              "<th>Entornos</th><th>Crít./Alto</th></tr></thead><tbody>")
@@ -919,7 +914,7 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
                  f"<td>{len(mias) or '—'}</td><td>{tags}</td><td>{ca or '—'}</td></tr>")
     P.append("</tbody></table></div>")
 
-    P.append(f"<h2>{seccion()} · Inventario de activos</h2>")
+    P.append(f"<h2>{seccion()}. Inventario de activos</h2>")
     for prov, lista in agrupar_por_proveedor(activos):
         ips = {ip for a in lista for ip in a["ips"]}
         P.append(f"<h3 style='font-family:inherit;font-size:16px'>{e(prov)} "
@@ -947,7 +942,7 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
                      f"<td>{chips(puertos_activo(a, mapa, 'udp'))}</td></tr>")
         P.append("</tbody></table></div>")
 
-    P.append(f"<h2>{seccion()} · Máquinas y servicios</h2>")
+    P.append(f"<h2>{seccion()}. Máquinas y servicios</h2>")
     P.append(f"<div class='nota'>{len(propias)} máquinas propias. Cada bloque es una IP real: "
              "es la unidad que se escanea y la unidad que se protege con un cortafuegos. "
              "Las IPs de terceros (Microsoft 365, CloudFront) quedan fuera: aparecen en "
@@ -983,7 +978,7 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
 
     externo = contraste_externo(mapa)
     if externo:
-        P.append(f"<h2>{seccion()} · Contraste con fuentes externas ({len(externo)} máquinas)</h2>")
+        P.append(f"<h2>{seccion()}. Contraste con fuentes externas ({len(externo)} máquinas)</h2>")
         P.append(f"<div class='nota'>{e(AVISO_EXTERNO)}</div>")
         P.append("<div class='scroll'><table><thead><tr><th>IP</th><th>Nombres</th><th>Puertos sin confirmar</th>"
                  "<th>CVE sin confirmar</th><th>Nota</th></tr></thead><tbody>")
@@ -997,7 +992,7 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
 
     destacados = [a for a in activos if a["criticidad"] in ("CRÍTICO", "ALTO")]
     if destacados:
-        P.append(f"<h2>{seccion()} · Puntos de atención</h2><div class='nota alerta'>")
+        P.append(f"<h2>{seccion()}. Puntos de atención</h2><div class='nota alerta'>")
         for a in sorted(destacados, key=clave_orden_activo):
             P.append(f"<div><span class='tag {a['criticidad']}'>{a['criticidad']}</span> "
                      f"<b>{e(a['fqdn'])}</b> <code>{e(' '.join(a['ips']))}</code> — "
@@ -1016,7 +1011,7 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
 
     filas_inc = verificar_incidente(mapa)
     if filas_inc:
-        P.append(f"<h2>{seccion()} · Verificación del incidente del "
+        P.append(f"<h2>{seccion()}. Verificación del incidente del "
                  f"{e(INCIDENTE['fecha'])} ({e(INCIDENTE['fqdn'])})</h2>")
         P.append(f"<div class='nota'>{e(INCIDENTE['resumen'])}<br><br>"
                  "Este informe no cubre el incidente: solo comprueba, con el escaneo de hoy, "
@@ -1034,7 +1029,7 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
             f"{e(k)}: <code>{e(v)}</code>" for k, v in INCIDENTE.get("iocs", {}).items()) + "</div>")
 
     if huerfanos:
-        P.append(f"<h2>{seccion()} · Activos que no resuelven ({len(huerfanos)})</h2>")
+        P.append(f"<h2>{seccion()}. Activos que no resuelven ({len(huerfanos)})</h2>")
         if c0["dns_sin_respuesta"]:
             P.append(f"<div class='nota alerta'><b>{c0['dns_sin_respuesta']} de ellos están sin comprobar:</b> "
                      "el DNS no contestó.</div>")
@@ -1053,8 +1048,14 @@ def escribir_html(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: d
     P.append(f"<div class='sub' style='margin-top:28px'>Generado a partir de "
              f"{e(', '.join(meta['origenes']))}"
              + (f" y {e(os.path.basename(n['dir']))}" if n.get("ips") else "") + ".</div>")
-    P.append("</div></body></html>")
-    escribir_atomico(ruta, "\n".join(P))
+    # El buscador esconde filas y máquinas, y los apartados que se quedan vacíos.
+    P.append("""</div><script>document.querySelector('.busca').addEventListener('input',function(){
+var t=this.value.trim().toLowerCase(),ve=function(e){return !t||e.textContent.toLowerCase().indexOf(t)>=0};
+document.querySelectorAll('.maq').forEach(function(m){m.hidden=!ve(m)});
+document.querySelectorAll('.scroll').forEach(function(s){if(s.closest('.maq'))return;var n=0;
+s.querySelectorAll('tbody tr').forEach(function(r){r.hidden=!ve(r);if(!r.hidden)n++});s.hidden=!n;
+var h=s.previousElementSibling;if(h&&h.tagName==='H3')h.hidden=!n})});</script></body></html>""")
+    escribir_atomico(ruta, enlaces.acabar("\n".join(P), propias))
 
 
 # ============================================================
@@ -1132,6 +1133,7 @@ def main() -> int:
     escribir_csv_puertos(os.path.join(destino, f"puertos_servicios_{args.fecha}.csv"), mapa)
     escribir_md(base + ".md", activos, mapa, meta, args.fecha)
     escribir_html(base + ".html", activos, mapa, meta, args.fecha)
+    informe_unico.poner_al_dia(OUTPUTS, args.fecha, sorted({a["dominio"] for a in activos}))
     escribir_atomico(os.path.join(destino, "maquinas_a_escanear.txt"), "\n".join([
         f"# Máquinas propias — {args.fecha}",
         f"# {len(mapa)} IPs en DNS menos {len(mapa)-len(propias)} de terceros, IPv6 o privadas.",

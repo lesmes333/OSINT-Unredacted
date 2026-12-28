@@ -28,7 +28,7 @@ import os
 import re
 from typing import Dict, List, Optional, Tuple
 
-from . import estado
+from . import enlaces, estado
 from .informe_bloques import Cod, md
 from .utils import escribir_atomico, get_logger
 
@@ -2616,7 +2616,8 @@ def _recomponer(r: Dict) -> None:
         if ajenos:
             lineas.append(f"NO CUBIERTOS por ese certificado, ni aunque se renueve ({len(ajenos)}): {', '.join(ajenos)}. "
                           f"Necesitan uno que incluya su nombre, o borrar el nombre si no se usa.")
-            coletilla += f" {len(ajenos)} no quedan cubiertos por él: renovarlo no les sirve."
+            coletilla += (" 1 no queda cubierto por él: renovarlo no le sirve." if len(ajenos) == 1
+                          else f" {len(ajenos)} no quedan cubiertos por él: renovarlo no les sirve.")
         if vacios:
             lineas.append(f"Sin servicio detrás ({len(vacios)}), valorar borrarlos del DNS: {', '.join(vacios)}")
             coletilla += f" {len(vacios)} no tienen servicio detrás."
@@ -2940,17 +2941,21 @@ def portada(recs: List[Dict], informes: Dict[str, Dict], seguimiento: Dict = Non
     hoy, vencidas = ([{"n": r["n"], "titulo": r["titulo"], "resumen": r["resumen"], "equipo": r["equipo"],
                        "estado": (r.get("seguimiento") or {}).get("texto", "")} for r in rs] for rs in para_hoy(recs))
     cambios: Dict[str, int] = {}
-    for data in informes.values():
+    de_quien: Dict[str, List[str]] = {}
+    for dominio, data in informes.items():
         for orden, frase in _cambios_de(data, sin_constar(recs)):
             cambios[frase] = min(orden, cambios.get(frase, 9))
-    frases = [f for f, _ in sorted(cambios.items(), key=lambda kv: kv[1])]
+            de_quien.setdefault(frase, []).append(dominio)
+    # «de 3 a 4» sin decir de qué dominio no sirve de nada.
+    frases = [f if len(de_quien[f]) == len(informes) or f.startswith(de_quien[f][0]) else f"{f} ({', '.join(de_quien[f])})"
+              for f, _ in sorted(cambios.items(), key=lambda kv: kv[1])]
     nuevas = [r for r in recs if (r.get("seguimiento") or {}).get("nueva")]
     if nuevas:
         frases.insert(0, f"{len(nuevas)} acción(es) nuevas en esta lista: "
                          + ", ".join(_lista([f"{r['n']}. {r['titulo']}" for r in nuevas], 6)))
     vistas = [r for r in recs if (r.get("seguimiento") or {}).get("no_consta_nueva")]
     if vistas:
-        frases.insert(bool(nuevas), f"{len(vistas)} acción(es) se ven hoy por primera vez, pero no consta que el problema sea nuevo: "
+        frases.insert(bool(nuevas), f"Hoy se ven por primera vez {len(vistas)} acción(es), pero no consta que el problema sea nuevo: "
                                     + ", ".join(_lista([f"{r['n']}. {r['titulo']}" for r in vistas], 8)))
     if seg.get("resueltas"):
         frases.append(f"{len(seg['resueltas'])} resuelta(s) desde el último escaneo: "
@@ -3008,8 +3013,11 @@ def _portada_html(p: Dict, informes: List[Tuple[str, str]] = None) -> str:
            f"<span class='mu'>({_h(h['equipo'])}{' · ' + _h(h['estado']) if h['estado'] else ''})</span><br>{_h(h['resumen'])}"
            for h in p["hoy"]]
     hoy = hoy or ["Nada con plazo de hoy" + (" en lo que se ha podido comprobar." if p["sin_comprobar"] else ".")]
-    if _frase_vencidas(p):
-        hoy.append(_h(_frase_vencidas(p)))
+    vencidas = p.get("vencidas") or []
+    if vencidas:
+        hoy.append(f"<details open><summary>Otras {len(vencidas)} con el plazo vencido, aunque no eran de hoy</summary>" + _ul(
+            [f"<a href='#r{v['n']}'>{v['n']}. {_h(v['titulo'])}</a> <span class='mu'>({_h(v['equipo'])})</span><br>{_h(v['resumen'])}"
+             for v in vencidas]) + "</details>")
     if p["semana"]:
         hoy.append(f"Además, {p['semana']} acción(es) para esta semana.")
     cambios, resto = p["cambios"][:12], p["cambios"][12:]
@@ -3079,10 +3087,8 @@ def guia_markdown(tipo: str) -> str:
             f"**Plazo orientativo:** {g['plazo']}\n\n{_md_guia(tipo)}")
 
 
-_CSS = """
-:root{--fg:#1a2233;--mu:#5b6678;--bg:#f5f7fa;--card:#fff;--bd:#dfe4ec;--hoy:#b42318;--sem:#b54708;--mes:#175cd3;--lib:#475467}
-@media (prefers-color-scheme:dark){:root{--fg:#e6eaf2;--mu:#9aa6b8;--bg:#0f141c;--card:#18202c;--bd:#2a3545;--hoy:#f97066;--sem:#fdb022;--mes:#84adff;--lib:#98a2b3}}
-*{box-sizing:border-box}body{font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--fg);background:var(--bg);margin:0;padding:24px 16px}
+_CSS = enlaces.paleta(fg="tinta", mu="gris", bg="papel", card="hoja", bd="raya", hoy="rojo", sem="naranja", mes="link", lib="gris") + """
+*{box-sizing:border-box}body{font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--fg);background:var(--bg);margin:0;padding:24px 16px}
 a{color:var(--mes)}main{max-width:980px;margin:0 auto}h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:0 0 6px}.mu{color:var(--mu)}
 .filtros{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}.filtros button{font:inherit;padding:6px 12px;border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:999px;cursor:pointer}
 .filtros button.on{background:var(--fg);color:var(--bg)}
@@ -3101,6 +3107,10 @@ details{margin-top:8px}summary{cursor:pointer;font-weight:600}
 def _h(texto: str) -> str:
     """Escapa y convierte `código` en <code>."""
     return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(str(texto)))
+
+
+def _lis(fuentes: List[Dict]) -> str:
+    return "".join(f"<li>{enlaces.a_html(f)}{': <small>' + _h(f['para']) + '</small>' if f['para'] != 'guía' else ''}</li>" for f in fuentes)
 
 
 def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dict] = None,
@@ -3150,7 +3160,9 @@ def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dic
             + f"</div><h2>{r['n']}. {html.escape(r['titulo'])}</h2><p>{_h(r['resumen'])}</p>"
             f"<h3>Evidencia</h3><ul>{''.join(f'<li>{_h(e)}</li>' for e in r['evidencia'])}</ul>"
             f"<p class='mu'>{_h(g['por_que'])}</p><details open><summary>Qué hacer</summary>{pasos}</details>"
-            f"<p class='mu'>Clave en hallazgos.json: <code>{html.escape(r['clave'])}</code></p></section>")
+            + "".join(f"<h3>{t}</h3><ul>{_lis(fs)}</ul>"
+                      for t, fs in (("Dónde comprobarlo", enlaces.de_accion(r)), ("Para saber más", enlaces.referencias(r["tipo"]))) if fs)
+            + f"<p class='mu'>Clave en hallazgos.json: <code>{html.escape(r['clave'])}</code></p></section>")
     otras = "".join(
         f"<section class='rec'><h2>{html.escape(t)}</h2><p class='mu'>{html.escape(e)}</p>"
         f"<ul>{''.join(f'<li>{_h(li)}</li>' for li in ls)}</ul></section>" for t, e, ls in _lineas_seguimiento(seg))
@@ -3160,7 +3172,9 @@ def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dic
                   f"<tr>{''.join(f'<th>{html.escape(c)}</th>' for c in tabla[0])}</tr>"
                   + "".join(f"<tr>{''.join(f'<td>{html.escape(c)}</td>' for c in f)}</tr>" for f in tabla[1:]) + "</table></div></section>")
     frase = _frase_seguimiento(seg)
-    return (f"<!doctype html><html lang='es'><head><meta charset='utf-8'>"
+    ips = [str(o["ip"]) for r in recs for o in r.get("origen") or [] if o.get("ip")]
+    return enlaces.acabar(
+            f"<!doctype html><html lang='es'><head><meta charset='utf-8'><meta name='referrer' content='no-referrer'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>Recomendaciones {html.escape(fecha)}</title><style>{_CSS}</style></head><body><main>"
             f"<h1>Recomendaciones del escaneo</h1><p class='mu'>{html.escape(fecha)} · {html.escape(', '.join(dominios))} · "
@@ -3170,7 +3184,8 @@ def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dic
             "<script>document.querySelectorAll('.filtros button').forEach(b=>b.onclick=()=>{"
             "document.querySelectorAll('.filtros button').forEach(x=>x.classList.toggle('on',x===b));"
             "const e=b.dataset.e;document.querySelectorAll('.rec[data-e]').forEach(r=>{"
-            "r.style.display=(!e||r.dataset.e.split('|').includes(e))?'':'none'})})</script></main></body></html>")
+            "r.style.display=(!e||r.dataset.e.split('|').includes(e))?'':'none'})})</script></main></body></html>", enlaces.ips_de(
+                *({"threat_intel": {"ip_address": ip}} for ip in ips)))
 
 
 def personas_markdown(personas: List[Dict], clientes: List[Dict], comprobacion: Dict, fecha: str,
@@ -3358,8 +3373,10 @@ def escribir_carpeta(recs: List[Dict], destino: str, fecha: str, dominios: List[
     _w("LEEME.txt", "\n".join([
         f"RECOMENDACIONES DEL ESCANEO — {fecha} — {', '.join(dominios)}", "",
         f"{len(recs)} acciones: " + " · ".join(f"{n} {p}" for p, n in por_plazo.items() if n), "",
-        f"  recomendaciones_{fecha}.html   Es lo que hay que abrir. Arriba: qué hacer hoy, qué ha cambiado y qué no se",
-        "                                 ha podido comprobar. Debajo, todas las acciones, con filtro por equipo.",
+        f"Para verlo todo junto: informe_{fecha}/INFORME.html, o ULTIMO_INFORME.html, que siempre abre el más reciente.",
+        f"Para dárselo a una IA: informe_{fecha}/PARA_LA_IA.md, con los correos tapados.", "",
+        f"  recomendaciones_{fecha}.html   Arriba: qué hacer hoy, qué ha cambiado y qué no se ha podido comprobar.",
+        "                                 Debajo, todas las acciones, con filtro por equipo.",
         "  00_TODAS.md                    Lo mismo en texto, para pegar en un ticket.",
         # Solo lo que de verdad se ha escrito.
         *(["  PERSONAS_A_AVISAR.md           A quién hay que escribir hoy, por qué, y el mensaje listo para enviar."]

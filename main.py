@@ -2349,6 +2349,8 @@ def _cerrar_lote(args, lote: Lote, registros: list) -> None:
                         + " · ".join(f"{n} {p}" for p, n in r["por_plazo"].items() if n) + ")"
                         + f" · resueltas {len(seg.get('resueltas') or [])}"
                         + f" · aceptadas {len(seg.get('aceptadas') or [])}")
+                if any(p.endswith("ULTIMO_INFORME.html") for p in r.get("rutas") or []):
+                    ui.info(f"Para verlo todo en una página: {os.path.join(args.output_dir, 'ULTIMO_INFORME.html')}")
             else:
                 ui.warn(f"Carpeta de recomendaciones del {fecha}: no hay ningún informe JSON de ese día que leer.")
         except Exception as e:  # noqa: BLE001

@@ -33,7 +33,7 @@ from urllib.parse import quote
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
-from scripts.modules import hallazgos as hz, recomendaciones as rec  # noqa: E402
+from scripts.modules import hallazgos as hz, informe_unico, recomendaciones as rec  # noqa: E402
 from scripts.modules.utils import ocultar_secretos  # noqa: E402
 
 _RE_CARPETA = re.compile(r"^(?P<dom>.+)_(?P<fecha>\d{2}-\d{2}-\d{4})_(?P<hora>\d{2}h\d{2})$")
@@ -164,6 +164,11 @@ def _enlaces(rutas: Dict[str, List[str]], destino: str) -> List:
     return sorted(out)
 
 
+def _es_el_ultimo(pasadas: Dict, fecha: str) -> bool:
+    """Regenerar un día viejo no puede cambiar a dónde lleva ULTIMO_INFORME.html."""
+    return hz.a_fecha(fecha) >= max(filter(None, map(hz.a_fecha, pasadas)), default=hz.a_fecha(fecha))
+
+
 def generar(outputs: str, fecha: str, destino: str = None) -> Dict:
     """Escribe la carpeta del día y después confirma el estado de los hallazgos. Con
     `destino` no escribe nada en `outputs`."""
@@ -260,7 +265,17 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
     rutas = rec.escribir_carpeta(recs, destino, fecha, list(informes), personas=lista_personas,
                                  clientes=clientes, comprobacion=comprobacion, codigo=codigo, de_lista=de_lista,
                                  seguimiento=seg, portada=portada,
-                                 informes=_enlaces(pasadas.get(fecha, {}), destino), sin_vigilar=sin_vigilar)
+                                 informes=([("todos los dominios juntos", f"../informe_{fecha}/INFORME.html")] if confirmar else [])
+                                 + _enlaces(pasadas.get(fecha, {}), destino), sin_vigilar=sin_vigilar)
+    try:
+        # Con --destino es una prueba: va dentro de esa carpeta y no se toca el enlace al último.
+        rutas += informe_unico.escribir(
+            informe_unico.construir(recs, informes, fecha, rec.GUIAS, rec.PLAZOS, rec.cobertura, portada=portada, seguimiento=seg,
+                                    personas=lista_personas, clientes=clientes),
+            outputs, os.path.join(outputs, f"informe_{fecha}") if confirmar else os.path.join(destino, "informe"),
+            ultimo=confirmar and _es_el_ultimo(pasadas, fecha))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
+        seg["avisos"].append(f"No se ha podido escribir el informe único ({type(e).__name__}: {ocultar_secretos(e)[:120]}).")
     if confirmar and est is not None:
         hz.guardar(outputs, est)
     return {"status": "ok", "destino": destino, "total": len(recs), "rutas": rutas,
