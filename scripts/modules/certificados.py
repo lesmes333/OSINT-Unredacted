@@ -69,7 +69,10 @@ def _fill_cert_fields(out: Dict, cert: Dict, host: str) -> None:
         caduca = _dt.datetime.strptime(cert["notAfter"], "%b %d %H:%M:%S %Y %Z")
         out["caduca_el"] = caduca.strftime("%Y-%m-%d")
         ahora = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
-        out["dias_restantes"] = (caduca - ahora).days
+        # De fecha a fecha, como se cuenta en un calendario: restando horas, el mismo certificado llevaba
+        # caducado 25 días por la mañana y 26 por la tarde. El que caducó hoy cuenta -1: ya no vale.
+        dias = (caduca.date() - ahora.date()).days
+        out["dias_restantes"] = min(dias, -1) if caduca <= ahora else dias
     except (KeyError, ValueError):
         pass
 

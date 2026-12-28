@@ -19,7 +19,7 @@ from urllib3.response import HTTPResponse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.modules import (active_check, asset_inventory as ai, cve_exploit, discovery, entornos, estado,  # noqa: E402
+from scripts.modules import (active_check, asset_inventory as ai, certificados, cve_exploit, discovery, entornos, estado,  # noqa: E402
                              fingerprint, hosting, incibe, netlas_intel, nmap_import, recomendaciones, shodan_intel,
                              threat_intel, tor_utils, utils)
 
@@ -194,6 +194,19 @@ class _Goteo(io.BytesIO):
 
     def read(self, n=-1):
         return b"".join(iter(self.read1, b""))
+
+
+class TestDiasDeUnCertificado(unittest.TestCase):
+    def test_se_cuentan_por_fecha_y_no_por_hora(self):
+        for hora in (8, 23):
+            reloj = mock.Mock(wraps=certificados._dt.datetime)
+            reloj.now.return_value = dt.datetime(2026, 12, 28, hora, 0, tzinfo=dt.timezone.utc)
+            for fecha, dias in (("Dec  3 14:00:00 2026", -25), ("Feb 11 12:00:00 2027", 45), ("Dec 28 01:00:00 2026", -1),
+                                ("Dec 28 23:30:00 2026", 0), ("Dec 27 23:59:00 2026", -1)):
+                out = {}
+                with mock.patch.object(certificados._dt, "datetime", reloj):
+                    certificados._fill_cert_fields(out, {"notAfter": fecha + " GMT"}, "www.ejemplo.com")
+                self.assertEqual(out["dias_restantes"], dias, (hora, fecha))
 
 
 class TestNombresMuertos(unittest.TestCase):
