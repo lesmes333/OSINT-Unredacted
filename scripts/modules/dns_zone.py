@@ -89,7 +89,8 @@ class DnsZone:
 
     Cada registro es un dict:
         {"name": fqdn, "type": "A"|"AAAA"|"CNAME"|"ALIAS"|…, "ttl": int|None,
-         "values": [str, …], "alias": bool, "set_id": str}
+         "values": [str, …], "alias": bool, "set_id": str,
+         "absoluto": bool}      (el nombre venía con punto final: no es relativo)
     Un registro ALIAS (Route 53) se guarda con type="ALIAS" y el destino en
     values: a efectos de inventario se comporta como un CNAME en el apex.
     """
@@ -98,8 +99,9 @@ class DnsZone:
         self.domain = _fqdn(domain)
         self.path = path
         self.formato = ""
-        # El fichero dice de sí mismo que le faltan registros (listado cortado).
+        # Se sabe que faltan registros (listado cortado, líneas que no se leen…).
         self.incompleta = False
+        self.falta = ""
         self.records = records
         self.wildcards: List[Dict] = [r for r in records if r["name"].startswith("*.")]
 
@@ -159,6 +161,7 @@ class DnsZone:
             "ruta": self.path,
             "formato": self.formato,
             "parcial": self.formato == "json-parcial" or self.incompleta,
+            "falta": self.falta,
             "total_registros": len(self.records),
             "por_tipo": dict(sorted(por_tipo.items(), key=lambda kv: -kv[1])),
             "hosts": len(self.host_records()),
@@ -168,6 +171,7 @@ class DnsZone:
 
 # ---------- parsers ----------
 def _rec(name: str, rtype: str, values: Iterable[str], ttl=None, set_id: str = "") -> Optional[Dict]:
+    absoluto = (name or "").strip().endswith(".")
     name = _fqdn(name)
     rtype = (rtype or "").strip().upper()
     vals = []
@@ -188,7 +192,31 @@ def _rec(name: str, rtype: str, values: Iterable[str], ttl=None, set_id: str = "
     except ValueError:
         ttl_i = None
     return {"name": name, "type": rtype, "ttl": ttl_i, "values": vals,
-            "alias": rtype == "ALIAS", "set_id": (set_id or "").strip()}
+            "alias": rtype == "ALIAS", "set_id": (set_id or "").strip(), "absoluto": absoluto}
+
+
+def _completar_relativos(records: List[Dict], domain: str) -> None:
+    """Pone el dominio a los nombres que un panel exporta sin él («@», «www»).
+
+    Un nombre sin puntos siempre es relativo. Con puntos («api.dev») solo se completa si
+    hay alguno de esos y ninguno del dominio: si no, puede ser la zona de otro dominio.
+    """
+    dom = _fqdn(domain)
+
+    def corto(nombre: str) -> bool:
+        return "." not in nombre
+
+    def poner(nombre: str) -> str:
+        return dom if nombre == "@" else f"{nombre}.{dom}"
+
+    relativa = (any(corto(r["name"]) and not r["absoluto"] for r in records)
+                and not any(r["name"] == dom or r["name"].endswith("." + dom) for r in records))
+    for r in records:
+        if not r["absoluto"] and (corto(r["name"]) or relativa):
+            r["name"] = poner(r["name"])
+        if r["type"] in ("CNAME", "ALIAS", "MX", "NS", "SRV"):
+            partes = [v.split() for v in r["values"]]
+            r["values"] = [" ".join(p[:-1] + [poner(p[-1]) if corto(p[-1]) else p[-1]]) for p in partes]
 
 
 def _parse_console_export(data: List[Dict]) -> List[Dict]:
@@ -228,6 +256,13 @@ _BIND_TIPOS = set(HOST_TYPES + CONFIG_TYPES) | {"DNSKEY", "RRSIG", "NSEC", "NSEC
 _BIND_TTL = re.compile(r"^(?:\d+[smhdw]?)+$", re.I)
 _BIND_TROZO = re.compile(r'"(?:[^"\\]|\\.)*"|[^\s"]+')
 _SEGUNDOS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def _es_ip(valor: str) -> bool:
+    try:
+        return bool(ipaddress.ip_address(valor))
+    except ValueError:
+        return False
 
 
 def _bind_lineas(text: str) -> Iterable[str]:
@@ -275,7 +310,8 @@ def _parse_bind(text: str, domain: str) -> List[Dict]:
             continue
         trozos = _BIND_TROZO.findall(line)
         # Línea que empieza por espacio: mismo nombre que la anterior.
-        name = last_name if line[0].isspace() else absoluto(trozos.pop(0))
+        # Se apunta ya: aunque el tipo no se conozca, lo que siga sin nombre es de este.
+        name = last_name = last_name if line[0].isspace() else absoluto(trozos.pop(0))
         ttl, es_alias = "", False
         while trozos and trozos[0].upper() not in _BIND_TIPOS:
             t = trozos.pop(0)
@@ -291,7 +327,6 @@ def _parse_bind(text: str, domain: str) -> List[Dict]:
             trozos = []                  # ni TTL, ni clase, ni tipo: no es un registro
         if len(trozos) < 2:
             continue
-        last_name = name
         rtype = trozos.pop(0).upper()
         if es_alias:
             if rtype == "ALIAS":
@@ -305,10 +340,30 @@ def _parse_bind(text: str, domain: str) -> List[Dict]:
             value = trozos[0].strip('"')
         else:
             value = " ".join(trozos)
+        if rtype in ("A", "AAAA") and not _es_ip(value):
+            continue                    # «voy a casa» no es un registro
         r = _rec(name, rtype, [value], ttl)
         if r:
             out.append(r)
     return out
+
+
+def _parse_bind_sin_pistas(text: str, domain: str) -> List[Dict]:
+    """Zona BIND sin $ORIGIN ni «IN» (la clase es opcional) o en minúsculas.
+
+    Cualquier texto se parece un poco a eso, así que solo se da por buena si trae $TTL, un
+    SOA o una IP de verdad, y si sus nombres no salen con el dominio repetido (una tabla
+    con nombres completos sin punto final).
+    """
+    dom = _fqdn(domain)
+    records = _parse_bind(text, domain)
+    if any(("." + r["name"]).endswith(f".{dom}.{dom}") for r in records):
+        return []
+    propia = re.search(r"^\$TTL\s", text, re.I | re.M) or any(r["type"] == "SOA" for r in records)
+    # Si todos los nombres llevan puntos («www.otro.example A 203.0.113.5») es la tabla de otro dominio.
+    fiable = propia or (any(r["type"] in ("A", "AAAA") for r in records) and any(
+        r["name"] == dom or "." not in r["name"][:-len(dom) - 1] for r in records))
+    return records if fiable else []
 
 
 def _parse_csv(text: str) -> List[Dict]:
@@ -390,7 +445,7 @@ def load_zone(path: str, domain: str) -> Optional[DnsZone]:
     stripped = text.lstrip()
     records: List[Dict] = []
     formato = ""
-    incompleta = False
+    falta = ""          # por qué se sabe que la zona no está entera
     if stripped.startswith("[") or stripped.startswith("{"):
         try:
             data = json.loads(text)
@@ -399,7 +454,8 @@ def load_zone(path: str, domain: str) -> Optional[DnsZone]:
             elif isinstance(data, dict) and "ResourceRecordSets" in data:
                 records, formato = _parse_aws_cli(data), "aws-cli"
                 # Una sola página de la API, o `--max-items` en la CLI.
-                incompleta = data.get("IsTruncated") is True or bool(data.get("NextToken"))
+                if data.get("IsTruncated") is True or data.get("NextToken"):
+                    falta = "listado cortado"
             elif isinstance(data, dict) and isinstance(data.get("records"), list):
                 records, formato = _parse_console_export(data["records"]), "json-records"
         except json.JSONDecodeError:
@@ -413,8 +469,20 @@ def load_zone(path: str, domain: str) -> Optional[DnsZone]:
         # Último intento: a lo mejor es JSON "casi" válido sin corchetes.
         records, formato = _parse_lenient(text), "json-parcial"
     if not records:
+        records, formato = _parse_bind_sin_pistas(text, domain), "bind"
+    if not records:
         log.warning(f"[!] Zona DNS: no se reconoció ningún registro en {path}")
         return None
+    if formato == "bind":
+        if any(ln.upper().startswith(("$INCLUDE", "$GENERATE")) for ln in _bind_lineas(text)):
+            falta = "las líneas $INCLUDE y $GENERATE no se leen"
+    else:
+        _completar_relativos(records, domain)
+    dom = _fqdn(domain)
+    if formato == "json-parcial":
+        falta = "JSON parcial"
+    if not any(r["name"] == dom or r["name"].endswith("." + dom) for r in records):
+        falta = f"ningún registro es de {dom}: ¿es la zona de otro dominio?"
     # Deduplicar (mismo nombre+tipo+valor) conservando el orden.
     vistos, unicos = set(), []
     for r in records:
@@ -425,11 +493,12 @@ def load_zone(path: str, domain: str) -> Optional[DnsZone]:
     zone = DnsZone(domain, unicos, path)
     log.info(f"[+] Zona DNS cargada ({formato}): {len(unicos)} registros, "
              f"{len(zone.host_records())} hosts con destino — {os.path.basename(path)}")
-    if formato == "json-parcial" or incompleta:
-        log.warning(f"    [!] El fichero de zona parece INCOMPLETO ({'listado cortado' if incompleta else 'JSON parcial'}): "
+    if falta:
+        log.warning(f"    [!] El fichero de zona parece INCOMPLETO ({falta}): "
                     "la comparación zona↔vivo solo cubre los registros rescatados.")
     zone.formato = formato
-    zone.incompleta = incompleta
+    zone.incompleta = bool(falta)
+    zone.falta = falta
     return zone
 
 
@@ -753,16 +822,31 @@ class KnownInfra:
         data = data or {}
         self.path = path
         self.ips: Dict[str, Dict] = {}
-        for ip, info in (data.get("ips") or {}).items():
+        for ip, info in self._entradas(data, "ips"):
             ip = ip.strip()
-            if ip and isinstance(info, dict):
+            if ip:
                 self.ips[ip] = dict(info, ip=ip)
         self.rangos: List[Tuple[ipaddress._BaseNetwork, Dict]] = []
-        for cidr, info in (data.get("rangos") or {}).items():
+        for cidr, info in self._entradas(data, "rangos"):
             try:
                 self.rangos.append((ipaddress.ip_network(cidr.strip(), strict=False), dict(info, rango=cidr)))
             except ValueError:
                 log.warning(f"[!] infra conocida: rango inválido '{cidr}'")
+
+    def _entradas(self, data: Dict, campo: str) -> List[Tuple[str, Dict]]:
+        """Pares (ip o rango, ficha). Vale también una lista de textos; lo demás se avisa."""
+        valor = data.get(campo) or {}
+        if isinstance(valor, list):
+            pares = [(x, {}) for x in valor]
+        elif isinstance(valor, dict):
+            pares = [(k, v) for k, v in valor.items() if not k.startswith("_")]     # «_comentario»
+        else:
+            pares = [(None, None)]
+        buenas = [(k, v) for k, v in pares if isinstance(k, str) and isinstance(v, dict)]
+        if len(buenas) < len(pares):
+            log.warning(f"[!] infra conocida: {self.path or 'el fichero'}: {len(pares) - len(buenas)} entrada(s) de "
+                        f"«{campo}» mal escritas, no se usan. Forma correcta: {{\"203.0.113.10\": {{\"nombre\": \"…\"}}}}")
+        return buenas
 
     def __bool__(self) -> bool:
         return bool(self.ips or self.rangos)
@@ -796,17 +880,23 @@ class KnownInfra:
 
 def load_known_infra(path: str = None) -> KnownInfra:
     """Carga infra_conocida.json (o el fichero indicado). Sin fichero → vacío."""
+    if path and not os.path.isfile(path):
+        # Pedido a mano: callarlo dejaría las IP propias como desconocidas sin saber por qué.
+        log.warning(f"[!] infra conocida: no existe {path}; las IP propias no se van a reconocer")
     path = path or os.getenv("INFRA_CONOCIDA_FILE", DEFAULT_INFRA_FILE)
     if not path or not os.path.isfile(path):
         return KnownInfra()
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError) as e:
+        data = json.loads(_leer_texto(path))
+        if not isinstance(data, dict):
+            raise ValueError("tiene que ser {\"ips\": {…}, \"rangos\": {…}}")
+    except (OSError, ValueError) as e:
         log.warning(f"[!] infra conocida: no se pudo leer {path}: {e}")
         return KnownInfra()
     infra = KnownInfra(data, path)
     if infra:
         log.info(f"[+] Infraestructura conocida: {len(infra.ips)} IP(s), {len(infra.rangos)} rango(s) "
                  f"({len(infra.balancers())} balanceadores)")
+    else:
+        log.warning(f"[!] infra conocida: {path} no declara ninguna IP ni rango en «ips» o «rangos»")
     return infra

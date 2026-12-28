@@ -23,7 +23,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 
 from . import estado
-from .menciones import _buscar_variante, _domain_variants, _extract_hits, extracto_seguro
+from .menciones import _buscar_variante, _domain_variants, _extract_hits, extracto_seguro, quitar_resalte
 from .tor_utils import clearnet_session, request_with_retry, tor_session
 from .utils import get_logger, ocultar_secretos, run_parallel
 
@@ -75,6 +75,7 @@ def leer_gist(html: str, termino: str, nombre: str = "GitHub Gist") -> Optional[
     """Los gists de una página de resultados. None si no es una página de resultados: ni trae
     gists ni dice que no los haya (un bloqueo o un cambio de diseño no es un cero)."""
     sopa = BeautifulSoup(html, "html.parser")
+    quitar_resalte(sopa, [termino])
     bloques, texto = sopa.select("div.gist-snippet"), " ".join(sopa.get_text(" ").split())
     if not bloques:
         return Resultado([], 0) if re.search(r"find any gists matching", texto) else None

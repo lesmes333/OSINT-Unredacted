@@ -352,6 +352,9 @@ def leer_xml(ruta: str, destino: Dict[str, dict]) -> str:
             razon = st.get("reason", "") if st is not None else ""
             info = _texto_servicio(p)
             entrada = reg[proto].get(num, {})
+            if entrada.get("estado") == "open" and "filtered" in estado:
+                # Que otra pasada se quede sin respuesta no desmiente a la que lo vio abierto.
+                continue
             # Un XML posterior (el de identificación de versión) sobrescribe al
             # del barrido: tiene más información sobre el mismo puerto.
             entrada.update({"puerto": num, "proto": proto, "estado": estado,

@@ -174,6 +174,7 @@ class IntelStore:
 
         cur = self.conn.cursor()
         nuevas = recurrentes = 0
+        coincidencias = None         # «#huella» → fila, para las de la lista de vigilancia
 
         for e in entidades:
             etype = str(e.get("type", ""))
@@ -187,6 +188,12 @@ class IntelStore:
                 "SELECT first_seen, best_grade, runs FROM entities WHERE id=?",
                 (eid,),
             ).fetchone()
+
+            if row is None and etype == "coincidencia":
+                if coincidencias is None:
+                    coincidencias = {v.rsplit("#", 1)[-1]: r for v, *r in cur.execute(
+                        "SELECT value, id, first_seen, last_seen, best_grade, runs FROM entities WHERE type=?", (etype,))}
+                eid, row = self._coincidencia_conocida(cur, e, eid, coincidencias)
 
             if row is None:  # primera vez que vemos esta entidad
                 cur.execute(
@@ -230,6 +237,25 @@ class IntelStore:
         st["new_entities"] = nuevas
         st["seen_before"] = recurrentes
         return graph
+
+    @staticmethod
+    def _coincidencia_conocida(cur, e: dict, eid: str, guardadas: Dict[str, list]) -> tuple:
+        """(clave, fila) de una coincidencia ya guardada con otro texto o con su huella anterior.
+
+        Lo que la identifica es la huella del final: corregir las mayúsculas de un término en la
+        lista no la hace nueva. Y un registro de IntelX que ya estaba cuando la huella no contaba
+        la fecha hereda la antigüedad de aquella; uno posterior a la última vez que se vio, no:
+        entonces se juntaba con el antiguo y nadie avisó de él."""
+        fila = guardadas.get(e["value"].rsplit("#", 1)[-1])
+        if fila:
+            return fila[0], (fila[1], fila[3], fila[4])
+        attrs = e.get("attrs") or {}
+        fila = guardadas.get(attrs.get("id_previo") or "-")
+        if not fila or str(attrs.get("fecha") or "") >= str(fila[2])[:10]:
+            return eid, None
+        cur.execute("INSERT INTO entities (id, type, value, first_seen, last_seen, best_grade, runs) VALUES (?,?,?,?,?,?,?)",
+                    (eid, "coincidencia", e["value"], *fila[1:]))
+        return eid, (fila[1], fila[3], fila[4])
 
     def _upsert_observation(self, cur, eid: str, source: str, run_ts: str) -> None:
         existing = cur.execute(

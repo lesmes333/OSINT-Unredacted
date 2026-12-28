@@ -11,7 +11,7 @@ Todo lo que hace, opción por opción. Para empezar basta con el [README](../REA
 
 ## Instalación
 
-Hace falta **Python 3.11.5 o superior** y git. En macOS y Linux:
+Hace falta **Python 3.11.5 o superior** y git; en Debian y Ubuntu, también `sudo apt install python3-venv`. En macOS y Linux:
 
 ```bash
 git clone https://github.com/lesmes333/OSINT-Unredacted.git
@@ -20,7 +20,7 @@ cd OSINT-Unredacted
 ```
 
 `install.sh` crea `venv/`, instala las versiones exactas de `requirements.lock.txt` comprobando su huella, prepara `.env`
-y copia los hooks de git que impiden publicar datos internos. Se puede repetir: no pisa el `.env`.
+y copia los hooks de git que impiden publicar datos internos. Se puede repetir: no pisa el `.env`, y si `venv/` quedó a medias lo rehace.
 
 A mano (también en Windows, con `venv\Scripts\activate`):
 
@@ -82,7 +82,7 @@ Opciones más usadas (la lista entera, en `python main.py -h`):
 | `--solo-vigilancia`, `--fuentes`, `--reintentar`, `--no-vigilancia` | Lista de vigilancia |
 | `--diario`, `--emails-file` | Pasada diaria y comprobación de correos |
 | `--reanudar CARPETA` | Escribe el informe de un escaneo que se cortó, con lo que ya había recogido (hasta 24 horas después). No repite fases |
-| `--formats`, `-o`, `-q`, `-v` | Formatos de informe (`json`, `csv`, `md`, `html`), carpeta de salida y nivel de detalle |
+| `--formats`, `-o`, `-q`, `-v` | Formatos de informe (`json`, `csv`, `md`, `html`; el JSON se escribe siempre, porque con él se compara la pasada siguiente), carpeta de salida y nivel de detalle. Con otra carpeta (`-o`) no se hace el inventario unificado del día |
 
 **Códigos de salida**
 
@@ -91,12 +91,13 @@ Opciones más usadas (la lista entera, en `python main.py -h`):
 | 0 | Terminado y con todos los informes escritos |
 | 1 | Terminado, pero falló o no acabó a tiempo un dominio, una fase o un informe |
 | 2 | Petición incorrecta: un valor no vale, no hay ningún dominio válido o no se puede leer el fichero de `-f` |
-| 3 | No se ha empezado: falta disco, dependencias o salida a internet, el DNS de la red miente o ningún dominio existe |
+| 3 | No se ha empezado: falta disco, permiso para escribir en la carpeta de salida, dependencias o salida a internet, el DNS de la red miente o ningún dominio existe |
 | 4 | No se ha empezado: hay otra ejecución en marcha sobre la misma carpeta |
 | 130 | Interrumpido con Ctrl+C |
 
 El dominio se puede pegar como venga (`https://ejemplo.com/ruta`, `*.ejemplo.com`, con eñes). Las listas (`targets.txt`,
 `vigilancia.json`, `infra_conocida.json`, `dns_zones/`) se leen de la carpeta desde la que se lanza: en un cron, primero `cd`.
+Si la ruta que se da en `--zona`, `--infra` o `--higiene-base` no existe, no empieza (código 2).
 
 Una fuente que no contesta no cambia el código: sale en el informe como «sin comprobar». `--diario` usa además 10 y 20
 (ver [Pasada diaria](#pasada-diaria)).
@@ -424,7 +425,7 @@ python main.py --emails-file cuentas.csv --fecha-corte 15/01/2026 --tor
 
 Admite un CSV o un correo por línea; de un CSV solo se queda con el correo y los datos de la cuenta, nunca con contraseñas. Por cada uno dice si está comprometido, por qué (equipo infectado, credencial publicada
 o brecha de un tercero), desde cuándo y si es anterior a la fecha de corte. «Sin concluir» no es «limpio»: alguna fuente no
-contestó para ese correo. Escribe `outputs/correos_<fecha>/`.
+contestó para ese correo. Con cabecera se mira la columna `correo`, `email`, `e-mail`, `mail` o `correo electrónico`. Escribe `outputs/correos_<fecha>/`.
 
 Las personas afectadas salen en una sola lista, `PERSONAS_A_AVISAR.md`, con un mensaje listo para enviar. Solo se puede
 comprobar a quien la herramienta conoce: para cubrir a toda la plantilla, ponla en `MONITOR_EMAILS`. Las fuentes gratuitas

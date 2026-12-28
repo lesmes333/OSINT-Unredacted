@@ -324,7 +324,7 @@ def table_inventory(inv: Dict, limit: int = 60):
            [[a.get("host"), _riesgo(a["riesgo"]["nivel"]), _recorta(_l(a["riesgo"].get("motivos"))[:3], 3, "; ")]
             for a in alertas], 25, "bold red")
     if _l(inv.get("sin_evaluar")):
-        _aviso(f"{len(inv['sin_evaluar'])} activo(s) SIN EVALUAR (no se han mirado sus puertos): ",
+        _aviso(f"{len(inv['sin_evaluar'])} activo(s) SIN EVALUAR (no se han mirado sus puertos o el DNS no contestó): ",
                _recorta(inv["sin_evaluar"], 10))
     for rotulo, clave in (("Nombres que un tercero podría reclamar", "cnames_reclamables"),
                           ("Alias a un destino inexistente (riesgo de secuestro)", "cnames_colgantes")):
@@ -415,7 +415,7 @@ def table_dns_hygiene(h: Dict, limit: int = 12):
                           _s(x.get("donde") or x.get("ip"))[:28], _s(x.get("motivo"))[:110]])
         if len(items) > limit:
             filas.append(["", f"y {len(items) - limit} más", "", ""])
-    _tabla(f"🧹 Higiene DNS: {_s(h.get('dominio'))} (migrados: {_n(r.get('migrados'))}, correctos: {_n(r.get('ok'))}, inactivos: {_n(r.get('inactivos'))})",
+    _tabla(f"🧹 Higiene DNS: {_s(h.get('dominio'))} (migrados: {_n(r.get('migrados'))}, correctos: {_n(r.get('ok'))}, inactivos: {_n(r.get('inactivos'))}, sin comprobar: {_n(r.get('sin_comprobar'))})",
            [("Acción", {"no_wrap": True, "min_width": 17}), ("Activo", {"no_wrap": True}),
             ("Dónde", {"style": "dim", "no_wrap": True, "max_width": 26}), ("Motivo", {})],
            filas, 200)

@@ -31,7 +31,7 @@ from typing import Dict, Optional
 
 import requests
 
-from .utils import get_logger, motivo_de_red, ocultar_secretos  # noqa: F401 (se usa desde aquí)
+from .utils import get_logger, motivo_de_red, ocultar_secretos, trozos as _trozos  # noqa: F401 (se usa desde aquí)
 
 log = get_logger()
 
@@ -181,7 +181,7 @@ def leer_con_tope(resp, limite_s: float, max_bytes: int = MAX_BYTES_PAGINA) -> b
     fin = time.monotonic() + limite_s
     trozos, leido, cortada = [], 0, False
     try:
-        for trozo in resp.iter_content(64 * 1024):
+        for trozo in _trozos(resp):
             trozos.append(trozo)
             leido += len(trozo)
             if leido >= max_bytes or time.monotonic() > fin:

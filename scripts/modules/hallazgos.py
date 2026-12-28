@@ -309,7 +309,12 @@ def _aceptacion(h: Dict, r: Optional[Dict], fecha: str) -> str:
             else "estaba aceptado sin fecha de caducidad"
     if caduca < a_fecha(fecha):
         return f"la aceptación caducó el {_bonita(h['caduca'])}"
-    return _empeora(h.setdefault("aceptado_con", _foto(h)), _foto(r)) if r is not None else ""
+    if r is None:
+        return ""
+    antes, ahora = h.setdefault("aceptado_con", _foto(h)), _foto(r)
+    if h.get("tipo") == r.get("tipo") == "cert_caducado":     # ya estaba caducado al aceptarlo
+        ahora["plazo"] = antes.get("plazo") or ahora["plazo"]
+    return _empeora(antes, ahora)
 
 
 def _foto(h: Dict) -> Dict:
@@ -450,7 +455,8 @@ def _etiqueta(h: Dict, fecha: str, referencia: str) -> Dict:
             "primera_vez": h.get("primera_vez", ""), "ultima_vez": h.get("ultima_vez", ""),
             "estado": h["estado"], "sin_comprobar_desde": sin, "motivo_sin_comprobar": h.get("motivo_sin_comprobar", ""),
             "responsable": str(h.get("responsable") or ""), "nota": str(h.get("nota") or ""),
-            "tique": str(h.get("tique") or ""), "reabierto_por": h.get("reabierto_por", "")}
+            "tique": str(h.get("tique") or ""), "reabierto_por": h.get("reabierto_por", ""),
+            "reabierta": bool(h.get("reabierto_el")) and str(h["reabierto_el"])[:10] > referencia}
 
 
 def _arrastrar(h: Dict) -> Dict:
@@ -671,9 +677,9 @@ def para_informe(recs: List[Dict], output_dir: str, comprobar: Callable[[Dict], 
         otros = [o for o in h.get("origen") or [] if o.get("dominio") not in (None, "", dominio)]
         return (True, "") if otros else comprobar(h)
     try:
-        from .recomendaciones import comparador
+        from .recomendaciones import comparador, con_su_clave
         est = cargar(output_dir)
-        _, activas, _ = actualizar(est, recs, _aqui, momento, comparador(output_dir, momento, [dominio]))
+        _, activas, _ = actualizar(est, con_su_clave(recs, est), _aqui, momento, comparador(output_dir, momento, [dominio]))
     except EstadoIlegible as e:
         log.warning("   [!] Sin seguimiento de hallazgos: %s", e)
         return recs

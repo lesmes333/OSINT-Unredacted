@@ -1,8 +1,9 @@
 """Encontrar un dominio en un texto ajeno y recortar lo que lo rodea sin enseñar contraseñas."""
 import re
+import unicodedata
 from typing import Dict, List, Tuple
 from urllib.parse import urlsplit
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from .ioc_extractor import ocultar_credenciales, recortar_tapado
 
@@ -47,6 +48,12 @@ _RE_ES_CORREO = re.compile(r"[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}", re.IGNO
 _RE_CAMPO_DELANTE = re.compile(r"(?:^|//|[@:;|,])(?:[a-z0-9_-]+\.)*$", re.IGNORECASE)
 
 
+# Letras que, pegadas a un término, lo hacen parte de otra palabra: también las que llevan tilde
+# («mart» no está en «Martínez»). Las de un alfabeto sin espacios no: «数据库acme.com» sí es una mención.
+_LETRAS = "A-Za-z0-9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u0300-\u036f\u1e00-\u1eff"
+_LETRAS_NO_LATINAS = "\u0370-\u03ff\u0400-\u052f"          # griego y cirílico: solo si el término las usa
+
+
 def _prefijo_de_volcado(texto: str, ini: int, fin: int) -> bool:
     """¿El guion de «algo-acme.com» separa el nombre de un volcado y no el de otro dominio?"""
     antes = texto[max(0, ini - 16):ini]
@@ -67,8 +74,9 @@ def _buscar_variante(texto: str, variante: str) -> int:
     """
     if not texto or not variante:
         return -1
-    antes = "" if not variante[0].isalnum() else r"(?<![A-Za-z0-9])"   # «@dominio» va tras el usuario
-    patron = re.compile(antes + re.escape(variante) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    letras = _LETRAS + ("" if variante.isascii() else _LETRAS_NO_LATINAS)
+    antes = "" if not variante[0].isalnum() else f"(?<![{letras}])"   # «@dominio» va tras el usuario
+    patron = re.compile(f"{antes}{re.escape(variante)}(?![{letras}])", re.IGNORECASE)
     es_dominio = bool(_RE_ES_DOMINIO.fullmatch(variante))
     es_correo = bool(_RE_ES_CORREO.fullmatch(variante))
     for m in patron.finditer(texto):
@@ -98,6 +106,27 @@ def tipo_mencion(texto: str, domain: str) -> str:
     return "marca" if len(marca) >= 3 and _buscar_variante(texto, marca) >= 0 else ""
 
 
+def _sin_tildes(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", texto or "") if not unicodedata.combining(c))
+
+
+def _nombra_la_marca(titulo: str, domain: str) -> bool:
+    """¿El título es el nombre del dominio como lo escribe una persona? «Cerámicas Pérez» para
+    ceramicas-perez.com y ceramicasperez.com: con tildes y con las palabras separadas."""
+    marca = marca_de(domain)
+    try:
+        marca = marca.encode("ascii").decode("idna")         # «xn--…»: el nombre con sus letras
+    except UnicodeError:
+        pass
+    marca = _sin_tildes(marca).lower()
+    junta = marca.replace("-", "")
+    if len(junta) < 3:
+        return False
+    # En un nombre corto, partirlo por cualquier letra casaría con otras palabras («mar t…»).
+    partes = junta if len(junta) >= 8 else [p for p in marca.split("-") if p]
+    return bool(re.search(r"(?<![a-z0-9])" + r"[-\s]?".join(map(re.escape, partes)) + r"(?![a-z0-9])", _sin_tildes(titulo).lower()))
+
+
 def casar_victima(web: str, titulo: str, descripcion: str, domain: str) -> str:
     """Cómo nombra a la empresa una publicación de un grupo de ransomware:
 
@@ -111,6 +140,8 @@ def casar_victima(web: str, titulo: str, descripcion: str, domain: str) -> str:
     tipo = tipo_mencion(titulo, domain)
     if tipo == "dominio":
         return tipo
+    if not tipo and _nombra_la_marca(titulo, domain):
+        tipo = "marca"
     if _buscar_variante(descripcion or "", domain) >= 0:
         # Con la web de otro delante, la víctima es ese otro por mucho que se llame parecido.
         return "mencion" if web or tipo != "marca" else "dominio"
@@ -144,6 +175,44 @@ def _solo_en_busqueda(href: str, variante: str) -> bool:
     return en_query and not en_ruta
 
 
+_RESALTE = ["mark", "em", "b", "strong", "i", "u", "font", "span"]
+
+
+def quitar_resalte(soup, terminos: List[str] = None) -> None:
+    """Deshace las etiquetas con las que un sitio resalta lo buscado, antes de sacar el texto.
+
+    `get_text(" ")` pone un espacio en cada etiqueta: «ana@<mark>ejemplo.com</mark>:clave» quedaba
+    «ana@ ejemplo.com :clave», nadie lo reconocía como credencial y la contraseña salía a la vista.
+    Con `terminos`, solo las que envuelven lo buscado o un trozo suyo. Dos etiquetas seguidas
+    con letras a los dos lados son dos campos («<span>ana</span><span>clave</span>»): no se juntan."""
+    bajos = [t.lower() for t in terminos or []]
+
+    def _es_resalte(el) -> bool:
+        texto = el.get_text().strip().lower()
+        if not texto or (bajos and not any(texto in t or (t in texto and not re.search(r"\s", texto)) for t in bajos)):
+            return False
+        antes, despues = el.previous_sibling, el.next_sibling
+        if any(t in texto for t in bajos) and (isinstance(antes, str) and antes[-1:].isalnum() and texto[0].isalnum()
+                                               or isinstance(despues, str) and despues[:1].isalnum() and texto[-1].isalnum()):
+            return False        # el dominio entero pegado a otra palabra: en la página los separa el estilo
+        return not (isinstance(antes, Tag) and antes.get_text()[-1:].isalnum() and texto[0].isalnum()
+                    or isinstance(despues, Tag) and despues.get_text()[:1].isalnum() and texto[-1].isalnum())
+
+    # Lo que resalta es poco profundo. Mirar el texto de miles de etiquetas anidadas tardaría minutos.
+    alto: Dict[int, int] = {}
+    for e in reversed(soup.find_all(True)):
+        alto[id(e.parent)] = max(alto.get(id(e.parent), 0), alto.get(id(e), 0) + 1)
+    resaltes = [e for e in soup.find_all(_RESALTE) if alto.get(id(e), 0) <= 5 and _es_resalte(e)]
+    for el in resaltes:
+        el.unwrap()
+    # Unir los textos vecinos sin `smooth()`, que es recursivo y se cae con mil etiquetas sin cerrar.
+    for t in soup.find_all(string=True) if resaltes else ():
+        antes = t.previous_sibling
+        if type(t) is NavigableString and type(antes) is NavigableString:
+            antes.extract()
+            t.replace_with(NavigableString(antes + t))
+
+
 _BLOQUES = ["div", "li", "article", "tr", "p", "span"]
 
 
@@ -160,6 +229,60 @@ def extracto_seguro(texto: str, variante: str, antes: int = 100, ancho: int = 25
     return recortar_tapado(tapado, ini, ini + ancho)
 
 
+# HTML permite no cerrar estas etiquetas: la siguiente las cierra. {etiqueta: (a cuáles cierra, dónde deja de mirar)}
+_CIERRA = {"li": ({"li"}, {"ul", "ol", "menu"}), "dt": ({"dt", "dd"}, {"dl"}), "dd": ({"dt", "dd"}, {"dl"}),
+           "td": ({"td", "th"}, {"tr", "table"}), "th": ({"td", "th"}, {"tr", "table"}), "tr": ({"tr"}, {"table"})}
+_CIERRAN_P = {"p", "div", "ul", "ol", "menu", "dl", "table", "li", "dt", "dd", "article", "section", "blockquote", "pre", "form", "hr",
+              "h1", "h2", "h3", "h4", "h5", "h6"}
+_CON_CIERRE = set(_CIERRA) | {"p"} | {x for _, donde in _CIERRA.values() for x in donde}
+_RE_ETIQUETA = re.compile(r"<(/?)([a-z][a-z0-9]*)(?=[\s/>])[^<>]*>", re.IGNORECASE)
+
+
+def abrir_pagina(html: str) -> BeautifulSoup:
+    """La página con sus <li>, <p>, <td>… cerrados donde los cierra un navegador.
+
+    `html.parser` no lo hace: en una lista sin cerrar cada elemento contenía a todos los siguientes,
+    solo se guardaba la última mención y una contraseña publicada más arriba se perdía."""
+    abiertas: List[str] = []
+
+    def _cerrar(cuales, tope) -> str:
+        for i in range(len(abiertas) - 1, -1, -1):
+            if abiertas[i] in cuales:
+                nombre = abiertas[i]
+                del abiertas[i:]
+                return f"</{nombre}>"
+            if abiertas[i] in tope:
+                break
+        return ""
+
+    def _una(m) -> str:
+        nombre = m[2].lower()
+        if m[1]:
+            if nombre in _CON_CIERRE and nombre in abiertas:
+                del abiertas[len(abiertas) - 1 - abiertas[::-1].index(nombre):]
+            return m[0]
+        antes = _cerrar({"p"}, _CON_CIERRE - {"p"}) if nombre in _CIERRAN_P else ""
+        if nombre in _CIERRA:
+            antes += _cerrar(*_CIERRA[nombre])
+        if nombre in _CON_CIERRE:
+            abiertas.append(nombre)
+        return antes + m[0]
+
+    return BeautifulSoup(_RE_ETIQUETA.sub(_una, html or ""), "html.parser")
+
+
+def _texto_de_bloque(el, tope: int = 2000) -> str:
+    """Texto del bloque, o vacío si pasa de `tope`. Deja de leer en cuanto se sabe: con miles
+    de etiquetas anidadas, leerlas enteras cada vez tardaba minutos."""
+    trozos, largo = [], 0
+    for t in el.strings:
+        trozos.append(t)
+        largo += len(t.strip())
+        if largo >= tope or len(trozos) > tope:
+            return ""
+    return " ".join(trozos)
+
+
 def _extract_hits(html: str, variants: List[str], fuente: str,
                   url: str, via_tor: bool = False) -> List[Dict]:
     """Busca variantes en HTML y extrae extractos de contexto.
@@ -167,15 +290,17 @@ def _extract_hits(html: str, variants: List[str], fuente: str,
     De cada mención se guarda solo el bloque más interior que la contiene: antes
     un único hilo salía hasta cinco veces, una por cada <div> que lo envolvía."""
     hits = []
-    soup = BeautifulSoup(html, "html.parser")
+    soup = abrir_pagina(html)
     for el in soup.find_all(["script", "style"]):
         el.decompose()
+    quitar_resalte(soup, variants)
+    todo = soup.get_text(" ")
     for variant in variants:
-        if _buscar_variante(html, variant) < 0:
+        if _buscar_variante(todo, variant) < 0:
             continue
         casan = []
         for el in soup.find_all(_BLOQUES):
-            text = el.get_text(" ")
+            text = _texto_de_bloque(el)
             if 20 < len(text.strip()) < 2000 and _buscar_variante(text, variant) >= 0:
                 casan.append((el, text))
         ids = {id(el) for el, _ in casan}

@@ -77,7 +77,7 @@ class DarkWebMonitor:
 
     def _tor_instructions(self) -> str:
         if self.os_name == "windows":
-            return "Inicia Tor Browser o el servicio Tor (puerto 9050)."
+            return "Inicia el servicio Tor (puerto 9050). Tor Browser no vale: escucha en el 9150."
         elif self.os_name == "linux":
             return "Ejecuta: sudo systemctl start tor"
         return "Ejecuta: brew services start tor"

@@ -64,11 +64,13 @@ CNAME_SIGNATURES: List[Tuple[str, Tuple[str, str]]] = [
     # ── AWS ──
     (".cloudfront.net", ("AWS", "CloudFront (CDN)")),
     (".elb.amazonaws.com", ("AWS", "Elastic Load Balancer")),
+    (".elb.amazonaws.com.cn", ("AWS", "Elastic Load Balancer")),
     (".s3.amazonaws.com", ("AWS", "S3")),
     (".s3-website", ("AWS", "S3 Website")),
     (".awsglobalaccelerator.com", ("AWS", "Global Accelerator")),
     (".execute-api.", ("AWS", "API Gateway")),
     (".amazonaws.com", ("AWS", "AWS (genérico)")),
+    (".amazonaws.com.cn", ("AWS", "AWS (genérico)")),
     (".awsdns-", ("AWS", "Route 53 (DNS)")),
     # ── Google ──
     (".run.app", ("Google Cloud", "Cloud Run")),
@@ -310,6 +312,10 @@ def ip_publica(ip: str) -> bool:
 # ============================================================
 # Descarga y caché de los feeds oficiales de rangos IP
 # ============================================================
+# Una línea que empieza por un prefijo (203.0.113.0/24), en los feeds de texto.
+_LINEA_CON_RANGO = r"^[0-9a-f.:]+/\d+"
+
+
 class CloudRanges:
     """Descarga, cachea y consulta los rangos IP publicados por los proveedores.
 
@@ -334,19 +340,30 @@ class CloudRanges:
     def _cache_path(self, name: str) -> str:
         return os.path.join(self.cache_dir, f"{name}.cache")
 
-    def _fetch(self, name: str, url: str) -> Optional[str]:
-        """Devuelve el contenido del feed, usando la caché si sigue fresca."""
+    def _fetch(self, name: str, url: str, debe_llevar: str = "") -> Optional[str]:
+        """Devuelve el contenido del feed, usando la caché si sigue fresca.
+
+        `debe_llevar` es para los feeds que no son JSON: sin ese patrón es una página de
+        error con código 200, que ni vale ni se guarda (tapaba el feed toda la semana).
+        """
         path = self._cache_path(name)
+
+        def vale(texto: str) -> bool:
+            return bool(re.search(debe_llevar, texto, re.M | re.I))
         try:
             if os.path.exists(path) and (time.time() - os.path.getmtime(path)) < self.ttl:
                 with open(path, encoding="utf-8") as fh:
-                    return fh.read()
+                    guardado = fh.read()
+                if vale(guardado):
+                    return guardado
         except OSError:
             pass
         try:
             r = self.session.get(url, timeout=self.timeout)
             if r.status_code != 200 or not r.text:
                 raise RuntimeError(f"HTTP {r.status_code}")
+            if not vale(r.text):
+                raise RuntimeError("la respuesta no trae rangos")
             try:
                 escribir_atomico(path, r.text)
             except OSError as e:      # sin disco se sigue sin caché
@@ -358,7 +375,8 @@ class CloudRanges:
             try:
                 if os.path.exists(path):
                     with open(path, encoding="utf-8") as fh:
-                        return fh.read()
+                        guardado = fh.read()
+                    return guardado if vale(guardado) else None
             except OSError:
                 pass
             return None
@@ -446,7 +464,8 @@ class CloudRanges:
     def _load_azure(self) -> int:
         # Microsoft publica el JSON con una URL que cambia cada semana; la página
         # de descarga siempre enlaza a la vigente, así que se extrae de ahí.
-        raw = self._fetch("azure", "https://www.microsoft.com/en-us/download/details.aspx?id=56519")
+        raw = self._fetch("azure", "https://www.microsoft.com/en-us/download/details.aspx?id=56519",
+                          r"ServiceTags_Public_\d+\.json")
         url = None
         if raw:
             m = re.search(r"https://download\.microsoft\.com/download/[^\"'\s]+ServiceTags_Public_\d+\.json", raw)
@@ -472,7 +491,7 @@ class CloudRanges:
         n = 0
         for name, url in (("cf_v4", "https://www.cloudflare.com/ips-v4"),
                           ("cf_v6", "https://www.cloudflare.com/ips-v6")):
-            raw = self._fetch(name, url)
+            raw = self._fetch(name, url, _LINEA_CON_RANGO)
             if not raw:
                 continue
             for line in raw.splitlines():
@@ -493,15 +512,14 @@ class CloudRanges:
         return n
 
     def _load_digitalocean(self) -> int:
-        raw = self._fetch("digitalocean", "https://digitalocean.com/geo/google.csv")
+        raw = self._fetch("digitalocean", "https://digitalocean.com/geo/google.csv", _LINEA_CON_RANGO)
         if not raw:
             return 0
         n = 0
         for row in csv.reader(raw.splitlines()):
             if row and "/" in row[0]:
                 region = row[2] if len(row) > 2 else ""
-                self._add(row[0], "DigitalOcean", "", region)
-                n += 1
+                n += self._add(row[0], "DigitalOcean", "", region)
         return n
 
     def _load_oracle(self) -> int:
@@ -533,7 +551,7 @@ class CloudRanges:
         return n
 
     def _load_linode(self) -> int:
-        raw = self._fetch("linode", "https://geoip.linode.com/")
+        raw = self._fetch("linode", "https://geoip.linode.com/", _LINEA_CON_RANGO)
         if not raw:
             return 0
         n = 0
@@ -542,8 +560,7 @@ class CloudRanges:
                 continue
             parts = line.split(",")
             if "/" in parts[0]:
-                self._add(parts[0], "Linode", "", parts[1] if len(parts) > 1 else "")
-                n += 1
+                n += self._add(parts[0], "Linode", "", parts[1] if len(parts) > 1 else "")
         return n
 
     # ---------- carga completa ----------
@@ -739,13 +756,21 @@ def reverse_dns(ip: str) -> str:
 # ============================================================
 # Clasificación combinada
 # ============================================================
+# El S3 con la región en el nombre (.s3.eu-west-1., .s3-eu-west-1., .s3.dualstack.eu-west-1.), que es lo que da hoy AWS.
+_RE_S3_REGIONAL = re.compile(r"\.s3[.-](?!website)(?:dualstack\.)?[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$")
+
+
 def provider_from_name(name: str) -> Optional[Tuple[str, str]]:
     """Proveedor deducido de un CNAME o nombre de host de terceros."""
     if not name:
         return None
-    low = name.lower().rstrip(".")
+    low = "." + name.lower().rstrip(".")
+    if _RE_S3_REGIONAL.search(low):
+        return "AWS", "S3"
     for suffix, (prov, svc) in CNAME_SIGNATURES:
-        if suffix in low:
+        # Un dominio completo solo vale al final: «.web.app» también está dentro de
+        # www.web.apps.ejemplo.com. En medio solo cuentan las firmas que son un trozo.
+        if low.endswith(suffix) or (suffix in low and (suffix.endswith((".", "-")) or suffix == ".s3-website")):
             return prov, svc
     return None
 

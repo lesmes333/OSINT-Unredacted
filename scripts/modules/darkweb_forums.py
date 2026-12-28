@@ -286,7 +286,7 @@ _SESION_SIGNS = (
 # Frase con la que la página se niega («You must be logged in to search X»), hasta su final.
 _RE_AVISO = re.compile("(?i)(?:" + "|".join(map(re.escape, _SESION_SIGNS + _BLOCK_SIGNS + _BLOCK_SIGNS_CORTA)) + r")[^.!?]{0,60}")
 _SIN_RESULTADOS = re.compile(
-    r"(?i)(no\s+(?:results|matches|posts|threads)|nothing\s+(?:was\s+)?found|0\s+results|did\s+not\s+match|"
+    r"(?i)(no\s+(?:results|matches|posts|threads)|nothing\s+(?:was\s+)?found|(?<!\d)0\s+results|did\s+not\s+match|"
     r"returned\s+no|sin\s+resultados|no\s+se\s+(?:ha\s+)?encontr|ничего\s+не\s+найдено|не\s+дал\s+результатов|"
     r"keine\s+(?:ergebnisse|treffer))")
 
@@ -372,10 +372,15 @@ def _limpio(texto: str) -> str:
 
 def _elementos_minimos(el, bajo: str) -> List:
     """Los elementos más internos cuyo texto contiene el término."""
-    dentro = [h for h in el.find_all(True, recursive=False) if bajo in h.get_text().lower()]
-    if not dentro:
-        return [el]
-    return [m for h in dentro for m in _elementos_minimos(h, bajo)]
+    minimos, por_mirar = [], [el]
+    while por_mirar:            # sin recursión: una página con mil etiquetas anidadas la agotaba
+        el = por_mirar.pop()
+        dentro = [h for h in el.find_all(True, recursive=False) if bajo in h.get_text().lower()]
+        if dentro:
+            por_mirar += reversed(dentro)
+        else:
+            minimos.append(el)
+    return minimos
 
 
 # Etiquetas que van dentro de una frase.
@@ -421,13 +426,14 @@ def _extract_forum_hits(html: str, terms: List[str], forum: Dict,
     es el foro repitiendo la búsqueda («Resultados para X»). El extracto se centra
     en la mención: recortado desde el principio podía quedarse sin ella.
     """
-    from .darkweb_sources import _buscar_variante, extracto_seguro
+    from .menciones import _buscar_variante, abrir_pagina, extracto_seguro, quitar_resalte
     from .vigilancia import es_eco
 
     hits: List[Dict] = []
-    soup = BeautifulSoup(html, "html.parser")
+    soup = abrir_pagina(html)
     for el in soup(["head", "script", "style", "noscript", "template", "option", "button"]):
         el.decompose()
+    quitar_resalte(soup, terms)
     for term in terms:
         if term.lower() not in soup.get_text().lower():
             continue

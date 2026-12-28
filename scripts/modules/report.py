@@ -28,7 +28,7 @@ from .informe_bloques import (Aviso, Cod, Crudo, Enl, Eti, Gris, H, Ir, Jun, Lin
 from .diffing import nombres_nuevos
 from .personas import a_medias, sin_datos_personales
 from .recomendaciones import fuente_unica, para_hoy, sin_constar, una_por_fuente
-from .utils import escribir_atomico, get_logger, ocultar_secretos
+from .utils import celda_csv, escribir_atomico, get_logger, ocultar_secretos
 from .report_util import (  # noqa: F401 (también se usan desde aquí)
     _ANTIGUO, _API, _ESTADO_WEB, _FUENTES, _GRAVEDAD, _NIVEL, _ORDEN_GRAVEDAD, _PLAZO, _RIESGO, _RIESGO_PD, _cods,
     _corto, _d, _dd, _entorno, _l, _lista, _n, _nivel, _titulo_web, cifra, consulta_de, en_texto, frase, orden_cve,
@@ -380,6 +380,8 @@ class Informe:
         if not self.con_puertos and self.inv:
             bloques.append(Aviso("En este escaneo no se barrieron puertos: no se sabe qué hay abierto a Internet y el riesgo de "
                                  "cada activo está calculado sin ese dato."))
+        if self.inv and self._c_tls()["estado"] == estado.OMITIDO:
+            bloques.append(Aviso("En este escaneo no se miraron los certificados: no se sabe si alguno ha caducado o no vale para su nombre."))
         resumen = _d(self.dw.get("summary"))
         if self.nivel_incompleto:
             bloques.append(Aviso(Jun("El nivel de exposición (", _nivel(resumen.get("nivel_exposicion")),
@@ -506,7 +508,7 @@ class Informe:
                                       ("no_productivos_expuestos", "high",
                                        "activo(s) de entornos no productivos accesibles desde Internet"),
                                       ("sin_evaluar", "warn",
-                                       "activo(s) SIN EVALUAR: no se han mirado sus puertos ni hay historial")):
+                                       "activo(s) SIN EVALUAR: no se han mirado sus puertos ni hay historial, o el DNS no contestó")):
                 vals = _l(self.inv.get(clave))
                 if vals:
                     items.append((clase, Jun(Neg(len(vals)), f" {que}: ", Cod(_lista(vals, 5)), ". ", Ir("inventario",
@@ -722,7 +724,7 @@ class Informe:
         if c["estado"] != estado.OK:
             bloques.append(Aviso(f"Inventario: {en_texto(c)}."))
         if _l(inv.get("sin_evaluar")):
-            bloques.append(Aviso(f"{len(inv['sin_evaluar'])} activo(s) sin evaluar: no se han mirado sus puertos ni hay historial. {_lista(inv['sin_evaluar'], 15)}"))
+            bloques.append(Aviso(f"{len(inv['sin_evaluar'])} activo(s) sin evaluar: no se han mirado sus puertos ni hay historial, o el DNS no contestó. {_lista(inv['sin_evaluar'], 15)}"))
         bloques += self._inventario_peligros() + self._inventario_cambios()
         ent = _d(inv.get("por_entorno"))
         if ent:
@@ -857,8 +859,8 @@ class Informe:
         ew = str(a.get("estado_web") or "")
         if ew:
             web.append(Eti(*_ESTADO_WEB.get(ew, (ew, "unk"))))
-            if a.get("estado_web_detalle") and ew != "ok":
-                web.append(Gris(_corto(a["estado_web_detalle"], 80)))
+        if a.get("estado_web_detalle") and ew != "ok":
+            web.append(Gris(_corto(a["estado_web_detalle"], 80)))
         if tls.get("comprobado"):
             if tls.get("problema"):
                 web.append(Eti("Certificado: " + _corto(tls["problema"], 60), "crit"
@@ -895,7 +897,8 @@ class Informe:
         c = consulta_de(hig)
         bloques: List[Any] = [P(f"{_n(r.get('total'))} nombres analizados ({_n(r.get('resuelven'))} resuelven): {_n(r.get('borrar'))} a borrar, "
                                 f"{_n(r.get('arreglar'))} a arreglar, {_n(r.get('revisar'))} a revisar, {_n(r.get('migrados'))} migrados, "
-                                f"{_n(r.get('ok'))} correctos y {_n(r.get('inactivos'))} que ya no existen.")]
+                                f"{_n(r.get('ok'))} correctos, {_n(r.get('inactivos'))} que ya no existen y {_n(r.get('sin_comprobar'))} "
+                                "sin comprobar (el DNS no contestó).")]
         if hig.get("ruta_txt"):
             bloques.append(P("Lista para pegar en un tique: ", Cod(os.path.basename(str(hig["ruta_txt"]))),
                              clase="muted"))
@@ -903,7 +906,8 @@ class Informe:
             bloques.append(Aviso(f"Higiene DNS: {en_texto(c)}."))
         cert = _d(_d(self._mapa_resumen).get("certificados"))
         if cert.get("texto"):
-            bloques.append(P(f"Certificados: {cert['texto']}."))
+            tls = self._c_tls()     # sin haberlos mirado, «0 con problemas» sería inventárselo
+            bloques.append(P(f"Certificados: {cert['texto'] if tls['estado'] == estado.OK or cert.get('nombres') else en_texto(tls)}."))
         bloques.append(Nota(Neg("Borrar"),
                             ": el nombre lleva a un balanceador que no tiene servicio para él, o a un alias inexistente. ",
                             Neg("Arreglar"), ": está en uso, con el certificado mal, caído o sin HTTPS. ",
@@ -931,7 +935,7 @@ class Informe:
             bloques += [H(f"{rotulo} ({len(filas)})"), tabla(filas) if filas
                         else P("Ninguno entre lo comprobado.", clase="muted")]
         bloques += self._comparativa() + self._zona()
-        for rotulo, clave in (("Correctos", "ok"), ("Ya no existen en el DNS", "inactivos")):
+        for rotulo, clave in (("Correctos", "ok"), ("Sin comprobar: el DNS no contestó", "sin_comprobar"), ("Ya no existen en el DNS", "inactivos")):
             filas = _dd(ac.get(clave))
             if filas:
                 bloques.append(Crudo(html=Pleg(f"{rotulo} ({len(filas)})", tabla(filas, False)).html()))
@@ -990,9 +994,9 @@ class Informe:
         out: List[Any] = [H("Zona DNS autoritativa frente a lo que se ve desde fuera"),
                           P(f"{_n(zr.get('total_registros'))} registros, {_n(z.get('en_zona'))} nombres con destino. ",
                             Cod(os.path.basename(str(zr.get("ruta") or ""))), clase="muted")]
-        parcial = "parcial" in str(zr.get("formato", ""))
+        parcial = bool(zr.get("parcial")) or "parcial" in str(zr.get("formato", ""))
         if parcial:
-            out.append(Aviso("La zona está incompleta (el JSON no trae todos los registros)."))
+            out.append(Aviso(f"La zona está incompleta ({zr.get('falta') or 'el JSON no trae todos los registros'})."))
         if _l(z.get("comodines")):
             out.append(P(f"Comodines: {_lista(z['comodines'], 20)}."))
         if filas:
@@ -1908,7 +1912,7 @@ class ReportGenerator:
         writer = csv.writer(fh)
         writer.writerow(['subdominio', 'fecha_deteccion', 'fuentes'])
         for sub in subdomains:
-            writer.writerow([sub, self.timestamp, ",".join(_d(sources).get(sub) or []) or "desconocida"])
+            writer.writerow([celda_csv(sub), self.timestamp, ",".join(_d(sources).get(sub) or []) or "desconocida"])
         escribir_atomico(filename, fh.getvalue().encode("utf-8"))
         print(f"[✓] CSV guardado en: {filename}")
         return filename

@@ -39,8 +39,9 @@ from .tor_utils import (
     request_with_retry,
 )
 from .menciones import (  # noqa: F401 (también se usan desde aquí)
+    abrir_pagina,
     _RE_ONION, _RE_ONION_CORTADA, _buscar_variante, _domain_variants, _extract_hits, _solo_en_busqueda,
-    casar_victima, es_host_propio, extracto_seguro, marca_de, tipo_mencion,
+    casar_victima, es_host_propio, extracto_seguro, marca_de, quitar_resalte, tipo_mencion,
 )
 from .telegram_web import (  # noqa: F401 (también se usan desde aquí)
     DARKWEB_BUDGET_S, LEAKSITES_BUDGET_S, TOR_ENGINES_BUDGET_S, _parse_telegram_messages, _presupuesto,
@@ -658,9 +659,10 @@ def _resultados_de_motor(html: str, name: str, url_template: str,
     lista de vigilancia y el pivoting usen el mismo filtro anti-eco que el
     escaneo del dominio."""
     hits: List[Dict] = []
-    soup = BeautifulSoup(html, "html.parser")
+    soup = abrir_pagina(html)
     for el in soup.find_all(["script", "style", "input", "textarea"]):
         el.decompose()
+    quitar_resalte(soup, variantes)
     # Regla única: una mención es un RESULTADO, es decir, un enlace
     # a un .onion distinto del propio buscador cuyo título o extracto nombra la
     # variante. Todo lo demás es eco de nuestra consulta —la caja de búsqueda,

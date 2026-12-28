@@ -66,9 +66,13 @@ _RE_CORREO = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 COLUMNAS = ("grupo", "nombre", "nombre_en_panel", "id_usuario", "id_cliente", "alta", "fecha_alta")
 
 
+COLUMNAS_CORREO = ("correo", "email", "e-mail", "mail", "correo electrónico", "correo electronico")
+
+
 def leer_fichero(ruta: str) -> List[Dict]:
     """Lee los correos de un CSV (`;` o `,`, con o sin cabecera) o de un fichero
-    de texto con uno por línea. De las demás columnas solo se queda las de COLUMNAS: las otras
+    de texto con uno o varios por línea. Con cabecera manda la columna llamada «correo» (o
+    «email»…): las otras pueden llevar el de un gestor. De las demás columnas solo se queda las de COLUMNAS: las otras
     pueden traer contraseñas y acabarían en el informe."""
     with open(ruta, "rb") as fh:
         crudo = fh.read()
@@ -84,30 +88,43 @@ def leer_fichero(ruta: str) -> List[Dict]:
     if not lineas:
         return []
     sep = max(";,\t", key=lambda s: lineas[0].count(s))
-    filas = list(csv.reader(lineas, delimiter=sep)) if lineas[0].count(sep) else [[l.strip().strip("\"'")] for l in lineas]
+    filas = list(csv.reader(lineas, delimiter=sep)) if lineas[0].count(sep) else [
+        [c.strip().strip("\"'") for c in re.split(r"[;,\t]", l)] for l in lineas]
     cabecera = None
     # Una primera fila con arroba es un correo mal escrito, no una cabecera: si no, desaparecía sin avisar.
     if not any("@" in c for c in filas[0]):
         cabecera = [c.strip().lower() for c in filas[0]]
         filas = filas[1:]
-    out, vistos, sin_correo = [], set(), 0
+    columna = next((i for i, c in enumerate(cabecera or []) if c in COLUMNAS_CORREO), None)
+    out, vistos, sin_correo, repetidos, con_varios = [], set(), 0, 0, 0
     for f in filas:
         celdas = [c.strip() for c in f]
-        correo = next((c.lower() for c in celdas if _RE_CORREO.match(c)), "")
-        if not correo:
+        if columna is not None:         # si su celda está mal, no se comprueba el de otra columna en su lugar
+            correos = [c.lower() for c in celdas[columna:columna + 1] if _RE_CORREO.match(c)]
+        else:
+            correos = [c.lower() for c in celdas if _RE_CORREO.match(c)]
+            if len(correos) > 1 and (cabecera or len(correos) < sum(1 for c in celdas if c)):
+                con_varios += 1         # hay más datos en la fila: no se sabe de quién es cada uno
+                correos = correos[:1]
+        if not correos:
             sin_correo += 1
-            continue
-        if correo in vistos:
-            continue
-        vistos.add(correo)
-        fila = {"correo": correo}
-        if cabecera:
-            for nombre, valor in zip(cabecera, celdas):
+        for correo in correos:
+            if correo in vistos:
+                repetidos += 1
+                continue
+            vistos.add(correo)
+            fila = {"correo": correo}
+            for nombre, valor in zip(cabecera or [], celdas):
                 if nombre in COLUMNAS and valor.lower() != correo:
                     fila[nombre] = valor
-        out.append(fila)
+            out.append(fila)
     if sin_correo:
         log.warning("   [!] Lista de correos: %d fila(s) sin un correo válido; NO se comprueban.", sin_correo)
+    if con_varios:
+        log.warning("   [!] Lista de correos: %d fila(s) con más de un correo; solo se comprueba el primero. "
+                    "Pon una cabecera con una columna llamada «correo».", con_varios)
+    if repetidos:
+        log.warning("   [!] Lista de correos: %d correo(s) repetidos; se comprueban una vez.", repetidos)
     return out
 
 
@@ -140,7 +157,7 @@ def relacion_con_corte(fecha: str, corte: Optional[dt.date]) -> str:
         return "mismo periodo (sin precisar)"
     if int(mes) != corte.month:
         return "anterior" if int(mes) < corte.month else "posterior"
-    if not dia:
+    if not dia or int(dia) == corte.day:        # del día del corte no se sabe la hora
         return "mismo periodo (sin precisar)"
     return "anterior" if int(dia) < corte.day else "posterior"
 
@@ -656,12 +673,17 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
                     {"fuente": h["fuente"], "fecha": h.get("fecha", ""), "donde": vig.donde(h),
                      "extracto": h.get("extracto", "")[:200], "nota": h.get("nota", "")})
                 continue
-            if not h.get("incluye_contrasena") and h.get("capa") in ("github", "urlscan"):
-                # Un correo en un repositorio público sin contraseña al lado es una
-                # mención (una firma, un contacto), no una filtración.
+            if not h.get("incluye_contrasena") and (h.get("capa") != "intelx" or h["fuente"] in ("intelx:web", "intelx:dns")):
+                # Un correo sin contraseña al lado es una mención (una firma, un contacto, una
+                # oferta de empleo). Solo un volcado archivado en IntelX es ya una filtración.
+                publica = h.get("capa") in ("github", "urlscan", "intelx")
+                quiza = vig.TEXTO_OCULTO in h.get("extracto", "")
                 pistas.setdefault(h["termino"].lower(), []).append(
-                    {"fuente": h["fuente"], "fecha": h.get("fecha", ""), "donde": vig.donde(h),
-                     "extracto": h.get("extracto", "")[:200], "nota": "mención pública sin credenciales: no es una filtración"})
+                    {"fuente": h["fuente"], "fecha": h.get("fecha", ""), "donde": vig.donde(h), "extracto": h.get("extracto", "")[:200],
+                     "quiza_clave": quiza,
+                     "nota": "junto al correo hay un texto que podría ser su contraseña: hay que leerla" if quiza else
+                             "mención pública sin credenciales: no es una filtración" if publica else
+                             "mención sin credenciales: hay que leerla, puede ser un contacto o una lista filtrada"})
                 continue
             tipo = "credencial_publicada" if h.get("incluye_contrasena") else "brecha"
             por_correo.setdefault(h["termino"].lower(), []).append(
@@ -701,8 +723,8 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
                                              "; ".join(f"{n}: {len(cs)} sin comprobar ({motivos.get(n, '')})"
                                                        for n, cs in sin_comprobar.items())),
             "motivos_sin_comprobar": motivos, "fuentes_sin_configurar": sin_configurar,
-            "limpios": sum(1 for x in salida if not x["comprometido"] and not x["sin_comprobar_en"]),
-            "sin_concluir": sum(1 for x in salida if not x["comprometido"] and x["sin_comprobar_en"]),
+            "limpios": sum(1 for x in salida if _veredicto(x) == "no"),
+            "sin_concluir": sum(1 for x in salida if _veredicto(x) == "sin concluir"),
             "corte": corte.isoformat() if corte else "", "filas": salida, "fuentes": consultadas,
             "cobertura": cobertura, "sin_comprobar": sin_comprobar,
             "total": len(salida), "comprometidos": sum(1 for x in salida if x["comprometido"]),
@@ -723,7 +745,18 @@ def _veredicto(f: Dict) -> str:
     todas las fuentes por correo contestaron."""
     if f.get("comprometido"):
         return "sí"
-    return "sin concluir" if f.get("sin_comprobar_en") else "no"
+    return "sin concluir" if f.get("sin_comprobar_en") or any(p.get("quiza_clave") for p in f.get("pistas") or []) else "no"
+
+
+def clave_antes_del_corte(f: Dict, corte: str) -> str:
+    """¿Circulaba ya una contraseña de este correo en la fecha de corte? "" si no hay corte."""
+    if not corte:
+        return ""
+    if f.get("con_contrasena_antes_del_corte"):
+        return "sí"
+    if any(h.get("incluye_contrasena") and h.get("respecto_al_corte") != "posterior" for h in f.get("hallazgos") or []):
+        return "no se puede precisar"
+    return _veredicto(f) if not f.get("comprometido") else "sin concluir" if f.get("sin_comprobar_en") else "no"
 
 
 def _que_clave(h: Dict) -> str:
@@ -759,7 +792,7 @@ def a_markdown(res: Dict) -> str:
     for f in res["filas"]:
         out.append(f"| {f['correo']} | {'**sí**' if f['comprometido'] else _veredicto(f)} | "
                    f"{NOMBRE_TIPO.get(f['tipo'], '—')} | {f.get('antes_del_corte') or '—'} | "
-                   f"{'sí' if f.get('con_contrasena_antes_del_corte') else 'no'} | {f.get('fecha_mas_antigua') or '—'} | "
+                   f"{clave_antes_del_corte(f, corte) or '—'} | {f.get('fecha_mas_antigua') or '—'} | "
                    f"{', '.join(f.get('fuentes') or []) or '—'} | {_contexto(f)} |")
     out.append("")
     for f in res["filas"]:
@@ -805,7 +838,7 @@ def escribir(res: Dict, destino: str) -> List[str]:
     detalle = [["correo", "tipo", "fuente", "fecha", "respecto_al_corte", "incluye_contrasena", "grado", "detalle", "prueba"]]
     for f in res["filas"]:
         resumen.append([f["correo"], _veredicto(f), NOMBRE_TIPO.get(f["tipo"], ""),
-                        f.get("antes_del_corte", ""), "sí" if f.get("con_contrasena_antes_del_corte") else "no",
+                        f.get("antes_del_corte", ""), clave_antes_del_corte(f, res.get("corte", "")),
                         f.get("fecha_mas_antigua", ""), ", ".join(f.get("fuentes") or []),
                         ", ".join(f.get("sin_comprobar_en") or []), _contexto(f)])
         for h in f["hallazgos"]:

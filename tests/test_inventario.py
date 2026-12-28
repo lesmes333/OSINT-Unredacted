@@ -180,7 +180,8 @@ class TestInventarioCompleto(ConCarpeta):
         self.assertTrue(any("08-01-2026" in m and "no comprobado hoy" in m for m in a["riesgo"]["motivos"]))
         self.assertEqual(a["puertos_abiertos"], [])          # no se hace pasar por visto hoy
         self.assertEqual(self.por_host["nuevo.ejemplo.com"]["riesgo"]["nivel"], "SIN EVALUAR")
-        self.assertEqual(res["sin_evaluar"], ["nuevo.ejemplo.com"])
+        # El dominio principal no contestó al DNS: tampoco se sabe nada de él.
+        self.assertEqual(res["sin_evaluar"], ["nuevo.ejemplo.com", "ejemplo.com"])
         self.assertEqual(res["cobertura"]["puertos"]["estado"], estado.OMITIDO)
 
     def test_un_error_local_no_es_un_puerto_cerrado(self):

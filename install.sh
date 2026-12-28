@@ -5,7 +5,7 @@
 #   ./install.sh --solo-hooks    solo (re)instala los hooks de git
 #   ./install.sh --sin-hooks     todo menos los hooks
 #
-# Se puede repetir: no pisa el .env ni borra el entorno virtual.
+# Se puede repetir: no pisa el .env, y el entorno virtual solo se rehace si no tiene pip.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -75,7 +75,15 @@ if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11, 5))'; then
     echo "   Las versiones de dnspython y soupsieve sin fallos conocidos no admiten uno anterior." >&2
     exit 1
 fi
-[ -x venv/bin/python ] || python3 -m venv venv
+# Se mira pip y no solo si existe el Python: en Debian y Ubuntu sin python3-venv, el primer
+# intento falla y deja un entorno a medias que ya no se arreglaba al repetir.
+if ! venv/bin/python -m pip --version >/dev/null 2>&1; then
+    if [ -L venv ]; then      # --clear vaciaría la carpeta a la que apunta
+        echo "❌ venv es un enlace a un entorno que no funciona o no tiene pip. Arréglalo o quita el enlace." >&2
+        exit 1
+    fi
+    python3 -m venv --clear venv
+fi
 
 # 2) Dependencias: versiones exactas y con huella comprobada
 venv/bin/python -m pip install --upgrade 'pip>=26.2'

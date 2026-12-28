@@ -294,7 +294,7 @@ class Netlas:
             "servicios": [{"port": p.get("port"), "protocolo": p.get("protocol", "")} for p in (d.get("ports") or []) if isinstance(p, dict)],
             "software": software,
             "dominios": (d.get("domains") or [])[:30], "dominios_total": d.get("domains_count", 0),
-            "organizacion": (d.get("organization") or d.get("whois", {}).get("net", {}).get("organization", "")) if isinstance(d.get("whois"), dict) else d.get("organization", ""),
+            "organizacion": d.get("organization") or ((d.get("whois") or {}).get("net") or {}).get("organization") or "",
             "ioc": ioc if isinstance(ioc, (list, dict)) else "",
             "ioc_no_disponible": isinstance(ioc, str) and "subscription" in ioc.lower(),
         }

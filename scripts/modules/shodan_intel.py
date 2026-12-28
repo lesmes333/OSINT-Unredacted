@@ -274,8 +274,10 @@ class ShodanIntel:
             r = self._get("/shodan/host/search", params={"query": query}, timeout=30)
             if r.status_code == 200:
                 d = r.json()
-                return {"status": "ok", "total": d.get("total", 0),
-                        "matches": d.get("matches", [])}
+                if d.get("matches") is None and d.get("total") is None:
+                    return {"status": "error", "message": "respuesta ilegible"}
+                return {"status": "ok", "total": d.get("total") or 0,
+                        "matches": d.get("matches") or []}
             if r.status_code == 401:
                 return {"status": "error", "error_type": "invalid_key", "message": "Clave API de Shodan inválida"}
             if r.status_code == 403:
@@ -381,7 +383,7 @@ class ShodanIntel:
                         "port": m.get("port"),
                         "hostnames": m.get("hostnames", []),
                         "product": m.get("product"),
-                        "ssl_cn": (m.get("ssl", {}) or {}).get("cert", {}).get("subject", {}).get("CN"),
+                        "ssl_cn": (((m.get("ssl") or {}).get("cert") or {}).get("subject") or {}).get("CN"),
                         "org": m.get("org"),
                     })
                 entry["encontrados"] = hosts

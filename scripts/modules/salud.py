@@ -19,6 +19,7 @@ No hace ninguna petición a Internet.
 """
 
 import argparse
+import contextlib
 import glob
 import os
 import re
@@ -28,6 +29,7 @@ import sqlite3
 import stat
 import sys
 import time
+import urllib.request
 from importlib import metadata
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -44,6 +46,7 @@ GB = 1024 ** 3
 DISCO_MINIMO_GB = 0.3        # por debajo no caben los informes de una pasada: no merece la pena empezar
 
 BIEN, AVISO, ERROR = "bien", "aviso", "error"
+CERROJO = ".escaneo.lock"
 
 # Claves que no están en diagnostics.API_META y qué se pierde sin ellas.
 _OTRAS_CLAVES = {
@@ -214,6 +217,8 @@ def base_historica(output_dir: str) -> Dict:
 def red_y_dns() -> List[Dict]:
     """Sin salida o con un DNS que miente, todo saldría vacío o al revés de como es."""
     from . import red
+    if not red.activada():
+        return [_fila("Red", AVISO, "sin comprobar (COMPROBAR_RED=0)")]
     if not red.hay_salida():
         return [_fila("Red", ERROR, "no hay salida a internet: no se llega a ninguna web de control",
                       "revisa la conexión, el cortafuegos o el portal de acceso (COMPROBAR_RED=0 se lo salta)")]
@@ -226,6 +231,9 @@ def red_y_dns() -> List[Dict]:
     if quien:
         filas.append(_fila("Red", AVISO, f"esta red inspecciona el HTTPS (firma «{', '.join(quien)}»)",
                            "los certificados de los dominios no se podrán comprobar: mejor desde otra red"))
+    proxy = urllib.request.getproxies()
+    if not filas and any(proxy.get(p) for p in ("https", "http", "all")) and not any(v.salida for v in red._controles()):
+        return [_fila("Red", AVISO, "sin comprobar: hay un proxy y no se llega a las webs de control sin él")]
     return filas or [_fila("Red", BIEN, "hay salida a internet y los certificados llegan sin tocar")]
 
 
@@ -260,6 +268,29 @@ def texto(res: Dict, solo_problemas: bool = False) -> str:
         if f["solucion"] and f["estado"] != BIEN:
             out.append(f"{'':<8}   → {f['solucion']}")
     return "\n".join(out)
+
+
+@contextlib.contextmanager
+def turno(output_dir: str):
+    """True si esta es la única ejecución sobre la carpeta de salidas.
+
+    Dos a la vez (la diaria de cron y un escaneo completo) se pisan ficheros, comparten
+    la sesión de Telegram y gastan la misma cuota. El cerrojo lo suelta el sistema al
+    morir el proceso, así que no deja un fichero que haya que borrar a mano.
+    """
+    try:
+        import fcntl
+    except ImportError:      # Windows: sin cerrojo
+        yield True
+        return
+    os.makedirs(output_dir, exist_ok=True)
+    with open(os.path.join(output_dir, CERROJO), "a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
 
 
 # ============================================================

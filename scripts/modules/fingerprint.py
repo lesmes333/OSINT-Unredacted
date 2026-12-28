@@ -28,11 +28,11 @@ import subprocess
 import time
 import uuid
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
-from . import ajustes_locales, estado
+from . import ajustes_locales, estado, hosting
 from .dominios_parecidos import separar
-from .utils import get_logger, ocultar_secretos, run_parallel
+from .utils import get_logger, ocultar_secretos, run_parallel, trozos
 
 log = get_logger()
 
@@ -328,6 +328,24 @@ def revisar_caida(threat: Dict, anteriores: List[Dict]) -> Dict:
     return {}
 
 
+def _en_red_local(host: str) -> bool:
+    try:
+        return any(not hosting.ip_publica(i[4][0]) for i in socket.getaddrinfo(host, None))
+    except (OSError, UnicodeError):
+        return False
+
+
+def _sin_red_local(resp, **_kw) -> None:
+    """Corta la redirección que lleva de una web de Internet a la red de quien lanza el análisis:
+    una web ajena no puede hacer peticiones ahí dentro. requests la llama antes de seguir cada salto."""
+    if not resp.is_redirect:
+        return
+    de = urlsplit(resp.url).hostname or ""
+    a = urlsplit(urljoin(resp.url, resp.headers["Location"])).hostname or ""
+    if a != de and _en_red_local(a) and not _en_red_local(de):
+        del resp.headers["Location"]
+
+
 class Fingerprinter:
     def __init__(self, wappalyzer_dir: str = None, threads: int = 4):
         self.threads = threads
@@ -378,9 +396,9 @@ class Fingerprinter:
         for u in candidatas:
             try:
                 with requests.get(u, timeout=timeout, allow_redirects=True, stream=True, verify=False,
-                                  headers={"User-Agent": "Mozilla/5.0"}) as r:
+                                  headers={"User-Agent": "Mozilla/5.0"}, hooks={"response": _sin_red_local}) as r:
                     cuerpo, tope = b"", time.monotonic() + timeout * 3
-                    for trozo in r.iter_content(65536):
+                    for trozo in trozos(r):
                         cuerpo += trozo
                         if len(cuerpo) >= _BYTES_SONDEO or time.monotonic() > tope:
                             break

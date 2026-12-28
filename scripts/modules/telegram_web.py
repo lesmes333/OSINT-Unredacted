@@ -9,7 +9,7 @@ from . import estado
 from .utils import ocultar_secretos, run_parallel
 from .tor_utils import clearnet_session as _tu_clearnet_session, request_with_retry
 from .ioc_extractor import extract_iocs, ocultar_credenciales
-from .menciones import _buscar_variante, _domain_variants
+from .menciones import _buscar_variante, _domain_variants, quitar_resalte
 from .utils import get_logger
 
 log = get_logger()
@@ -81,6 +81,7 @@ def _parse_telegram_messages(html: str, channel: str) -> List[Dict]:
         text_el = wrap.select_one("div.tgme_widget_message_text")
         if not text_el:
             continue
+        quitar_resalte(text_el)             # un mensaje es texto corrido: sus negritas no separan nada
         text = text_el.get_text(" ", strip=True)
         if not text:
             continue

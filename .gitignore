@@ -67,6 +67,7 @@ dns_zones/*
 
 # Lista de dominios propios y dominios parecidos ya revisados
 targets.txt
+dominios.txt
 dominios_parecidos_revisados.txt
 
 # Datos internos de la organización que usan los informes (formato en los *.example.json)
@@ -78,12 +79,12 @@ vigilancia.json
 vigilancia.*.json
 !vigilancia.example.json
 # Listas de correos a comprobar (--emails-file): datos personales
-cuentas_*.csv
-correos_*.csv
-cuentas_*.txt
-correos_*.txt
-cuentas_*.xlsx
-correos_*.xlsx
+cuentas*.csv
+correos*.csv
+cuentas*.txt
+correos*.txt
+cuentas*.xlsx
+correos*.xlsx
 # Términos privados que los hooks de scripts/hooks/ no dejan subir (uno por línea)
 .privado.txt
 

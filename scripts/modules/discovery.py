@@ -285,6 +285,13 @@ class PassiveDiscovery:
         if fuente not in self.source_status:
             self._fallo(fuente, f"respuesta ilegible ({type(e).__name__})")
 
+    def _es_pagina_web(self, fuente: str, texto: str) -> bool:
+        """Un 200 con una página (reto, mantenimiento) donde se esperaba texto o JSON no es «sin datos»."""
+        if not texto.lstrip("\ufeff \t\r\n").startswith("<"):
+            return False
+        self._fallo(fuente, "respuesta ilegible (HTML)")
+        return True
+
     def _con_fuente(self, nombre: str, fn):
         """Envuelve una fuente para que la sesión sepa a quién atribuir los fallos."""
         def _run():
@@ -484,6 +491,8 @@ class PassiveDiscovery:
             r = self.session.get(url, timeout=self.timeout)
             if r.status_code != 200:
                 return 0
+            if self._es_pagina_web("hackertarget", r.text):
+                return 0
             # Los avisos de la API ("API count exceeded", "error check your
             # search parameter") vienen como texto SIN comas. Antes se buscaba
             # "error" en toda la respuesta y un host llamado `errors.dominio`
@@ -518,6 +527,9 @@ class PassiveDiscovery:
                                   + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])", r.text):
                 self._add(sub, "rapiddns")
                 count += 1
+            # Aquí la respuesta buena también es HTML: se reconoce por la tabla o por el dominio pedido.
+            if not count and "<table" not in r.text.lower() and self.domain not in r.text.lower():
+                self._fallo("rapiddns", "respuesta ilegible (no es la página de resultados)")
             return count
         except Exception as e:  # noqa: BLE001
             self._error("rapiddns", e)
@@ -538,6 +550,8 @@ class PassiveDiscovery:
             if r.status_code != 200:
                 return 0
             texto = re.sub(r"\x1b\[[0-9;]*m", "", r.text)
+            if self._es_pagina_web("thc", texto):
+                return 0
             count = 0
             for line in texto.splitlines():
                 line = line.strip()
@@ -563,7 +577,7 @@ class PassiveDiscovery:
         headers = {"X-OTX-API-KEY": api_key} if api_key else {}
         base = f"https://otx.alienvault.com/api/v1/indicators/domain/{self.domain}"
         count = 0
-        fallos = []
+        fallos, avisos = [], []
         for ruta, clave, campo in (("passive_dns", "passive_dns", "hostname"),
                                    ("url_list?limit=500", "url_list", "hostname")):
             try:
@@ -571,10 +585,15 @@ class PassiveDiscovery:
                 if r.status_code != 200:
                     fallos.append(f"HTTP {r.status_code}" + ("" if api_key else " (sin clave)"))
                     continue
-                for record in r.json().get(clave, []):
+                d = r.json()
+                lista = d.get(clave) or []
+                for record in lista:
                     before = len(self.subdomains)
                     self._add(record.get(campo, ""), "otx")
                     count += len(self.subdomains) - before
+                if d.get("has_next"):
+                    avisos.append(f"leídas {len(lista)} de {d['actual_size']} URL" if d.get("actual_size")
+                                  else f"leídas {len(lista)} URL y hay más")
             except Exception as e:  # noqa: BLE001
                 fallos.append(type(e).__name__)
                 log.debug(f"    [!] Error en otx ({ruta}): {ocultar_secretos(e)}")
@@ -584,7 +603,9 @@ class PassiveDiscovery:
         elif "otx" not in self._fuera_de_plazo:
             self.source_status.pop("otx", None)
             if fallos:
-                self._parcial("otx", f"una de las dos consultas falló: {fallos[0]}")
+                avisos.append(f"una de las dos consultas falló: {fallos[0]}")
+            if avisos:
+                self._parcial("otx", "; ".join(avisos))
         return count
 
     # ------------------------------------------------------------
@@ -754,6 +775,8 @@ class PassiveDiscovery:
             return 0
         if self.source_status.get("bevigil") == "HTTP 404":
             self.source_status.pop("bevigil", None)  # 404 = no hay datos del dominio
+        elif cliente.fallos and "bevigil" not in self.source_status:
+            self._fallo("bevigil", cliente.fallos[0].split(": ", 1)[-1])
         for name in nombres:
             self._add(name, "bevigil")
         return len(nombres)
@@ -853,18 +876,21 @@ class PassiveDiscovery:
         except Exception as e:  # noqa: BLE001
             self._error("commoncrawl", e)
             return 0
-        count = 0
+        count = leidas = 0
         if len(r.text.splitlines()) >= 5000:
             self._parcial("commoncrawl", "llegó al tope de 5000 URL")
         for line in r.text.splitlines():
             try:
                 host = urlparse(json.loads(line).get("url", "")).hostname or ""
-            except ValueError:
+            except (ValueError, AttributeError):
                 continue
+            leidas += 1
             if host:
                 before = len(self.subdomains)
                 self._add(host, "commoncrawl")
                 count += len(self.subdomains) - before
+        if r.text.strip() and not leidas:
+            self._fallo("commoncrawl", "respuesta ilegible (ninguna línea es JSON)")
         return count
 
     # ------------------------------------------------------------
@@ -1644,6 +1670,13 @@ class PassiveDiscovery:
     # ------------------------------------------------------------
     # WHOIS
     # ------------------------------------------------------------
+    @staticmethod
+    def _fechas_whois(valor) -> str:
+        """Una fecha o varias (registro y registrador dan la suya, y no siempre a la misma hora)."""
+        valores = valor if isinstance(valor, (list, tuple)) else [valor]
+        return ", ".join(dict.fromkeys(v.strftime("%Y-%m-%d") if hasattr(v, "strftime") else str(v)
+                                       for v in valores if v)) or "No disponible"
+
     def query_whois(self) -> Dict:
         log.info(f"[*] Consultando WHOIS de {self.domain}")
         try:
@@ -1658,8 +1691,8 @@ class PassiveDiscovery:
             return {
                 "consulta": estado.consulta(estado.OK),
                 "registrar": str(w.registrar) if w.registrar else "No disponible",
-                "creation_date": str(w.creation_date) if w.creation_date else "No disponible",
-                "expiration_date": str(w.expiration_date) if w.expiration_date else "No disponible",
+                "creation_date": self._fechas_whois(w.creation_date),
+                "expiration_date": self._fechas_whois(w.expiration_date),
                 "name_servers": sorted({str(n) for n in servidores}),
                 "emails": w.emails if getattr(w, "emails", None) else [],
             }

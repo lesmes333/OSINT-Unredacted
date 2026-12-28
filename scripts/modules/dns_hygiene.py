@@ -40,11 +40,13 @@ import json
 import ipaddress
 import os
 import re
+import secrets
 import time
 from typing import Dict, List, Optional, Sequence
 
 from . import estado
 from .asset_inventory import resolve_host
+from .diffing import _momento
 from .dns_zone import DnsZone
 from .report_util import cifra
 from .utils import escribir_atomico, get_logger, run_parallel
@@ -159,8 +161,8 @@ def _inventarios_previos(output_dir: str, domain: str, excluir_dir: str = "") ->
     excluir_dir = os.path.abspath(excluir_dir) if excluir_dir else ""
     rutas = [r for r in rutas
              if not excluir_dir or not os.path.abspath(r).startswith(excluir_dir + os.sep)]
-    # El nombre lleva fecha europea (no ordenable): se ordena por mtime.
-    return sorted(set(rutas), key=os.path.getmtime, reverse=True)
+    # Por la fecha de su nombre: la de modificación cambia al copiar la carpeta de salidas.
+    return sorted(set(rutas), key=_momento, reverse=True)
 
 
 def _cargar_inventario(ruta: str) -> Optional[Dict]:
@@ -207,7 +209,7 @@ def comparar_con_anterior(activos: List[Dict], output_dir: str, domain: str,
     """
     out = {"disponible": False, "anterior": "", "fecha_anterior": "", "nuevos": [],
            "borrados": [], "olvidados": [], "ausentes_vivos": [], "limpiados": [], "reaparecidos": [],
-           "nuevos_sin_dns": [], "redescubiertos": [], "sin_comprobar": [],
+           "nuevos_sin_dns": [], "redescubiertos": [], "sin_comprobar": [], "base_ilegible": "",
            "total_anterior": 0, "total_actual": len(activos)}
     previos = _inventarios_previos(output_dir, domain, excluir_dir)
     if base:
@@ -230,6 +232,9 @@ def comparar_con_anterior(activos: List[Dict], output_dir: str, domain: str,
             out["anterior"], out["fecha_anterior"] = ruta, _fecha_de_ruta(ruta)
             break
     if not anterior:
+        if base:
+            out["base_ilegible"] = base
+            log.warning(f"[!] Higiene DNS: no se puede comparar con {base}: no existe o no es un inventario")
         return out
     out["disponible"] = True
     prev = {a["host"]: a for a in anterior["activos"]}
@@ -402,6 +407,19 @@ def _zonas_de(host: str) -> List[str]:
     return [".".join(partes[i:]) for i in range(1, len(partes) - 1)]
 
 
+def _destino(nombre) -> str:
+    return str(nombre or "").strip().lower().rstrip(".")
+
+
+def destinos_de_comodines(comodines: Optional[Dict[str, List[str]]]) -> Dict[str, str]:
+    """{zona: a dónde apunta su comodín} de los que no dan IP ("" si no se pudo saber).
+
+    Se pregunta por un nombre inventado con la misma función que el inventario, para
+    comparar lo mismo: el primer salto, que es lo que está escrito en el registro."""
+    return {z: _destino((resolve_host(f"{secrets.token_hex(8)}.{z}").get("cnames") or [""])[0])
+            for z, ips in (comodines or {}).items() if not ips}
+
+
 def dudas_para_borrar(a: Dict, codigo_consultado: bool, apuntado: Sequence[str] = (),
                       barrido_hecho: Optional[bool] = None) -> List[str]:
     """Por qué NO se puede afirmar que un nombre huérfano está muerto (lista vacía = nada en contra).
@@ -449,8 +467,9 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
                en_uso: Optional[Dict[str, str]] = None,
                apuntados: Optional[Dict[str, List[str]]] = None,
                barrido_hecho: Optional[bool] = None,
-               comodines: Optional[Dict[str, List[str]]] = None) -> Dict[str, List[Dict]]:
-    """Reparte los activos en BORRAR / ARREGLAR / REVISAR / MIGRADOS / OK / INACTIVOS.
+               comodines: Optional[Dict[str, List[str]]] = None,
+               destinos_comodin: Optional[Dict[str, str]] = None) -> Dict[str, List[Dict]]:
+    """Reparte los activos en BORRAR / ARREGLAR / REVISAR / MIGRADOS / OK / INACTIVOS / SIN_COMPROBAR.
 
     Devuelve además `inventariar`: IPs que no están en infra_conocida.json pero
     sirven nuestro certificado (son nuestras; falta declararlas).
@@ -470,10 +489,13 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
 
     `comodines`: {zona: [ips]} de las zonas que contestan a cualquier nombre. Uno sin
     IP es un comodín colgante: el registro que sobra es `*.zona`, no cada nombre visto.
+
+    `destinos_comodin`: {zona: destino} (ver destinos_de_comodines). Un nombre que apunta a
+    otro sitio tiene registro propio, y borrar el comodín no lo quitaría.
     """
     sin_destino = {z.lower() for z, ips in (comodines or {}).items() if not ips}
     apuntados = apuntados if apuntados is not None else apuntados_por_otros(activos)
-    borrar, arreglar, revisar, migrados, ok, inactivos = [], [], [], [], [], []
+    borrar, arreglar, revisar, migrados, ok, inactivos, sin_comprobar = [], [], [], [], [], [], []
     propias = ips_propias_por_certificado(activos, dominios_propios)
     vivos = {a["host"] for a in activos if a.get("estado_web") in _WEB_VIVA}
     propios = {str(d).lower().rstrip(".") for d in dominios_propios}
@@ -495,9 +517,18 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
         nota_declarado = ""
 
         if a.get("cname_colgante"):
-            destino = (a.get("cnames") or ["?"])[0].lower().rstrip(".")
+            destino = _destino((a.get("cnames") or ["?"])[0])
             zona_comodin = next((z for z in _zonas_de(host) if z in sin_destino), "")
-            if zona_comodin:
+            del_comodin = _destino((destinos_comodin or {}).get(zona_comodin))
+            if zona_comodin and not del_comodin:
+                base.update(comodin=f"*.{zona_comodin}", comodin_dudoso=True)
+                borrar.append(dict(base, motivo=f"CNAME colgante → {destino} (destino inexistente: riesgo de secuestro de subdominio). "
+                                                f"Hay un comodín *.{zona_comodin} que tampoco lleva a ningún sitio y no se sabe cuál de los dos lo causa",
+                                   accion=f"borrar YA el registro *.{zona_comodin} y, si este nombre tiene registro propio, borrarlo también"))
+                continue
+            if zona_comodin and del_comodin != destino:
+                base["nota"] = f"el registro es suyo; aparte, el comodín *.{zona_comodin} → {del_comodin} tampoco lleva a ningún sitio y también sobra"
+            elif zona_comodin:
                 base["comodin"] = f"*.{zona_comodin}"
                 borrar.append(dict(base, motivo=f"CNAME colgante → {destino} por el comodín *.{zona_comodin} (contesta a cualquier "
                                                 "nombre y su destino no existe: riesgo de secuestro de subdominio)",
@@ -526,11 +557,15 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
             continue
         if not a.get("resuelve") and not a.get("cnames"):
             est = a.get("estado_dns", "")
-            inactivos.append(dict(base, motivo={
+            # Sin respuesta no se sabe si existe: contarlo con los borrados sería inventárselo.
+            (sin_comprobar if est == "sin_respuesta" else inactivos).append(dict(base, motivo={
                 "nxdomain": "NXDOMAIN: ya no está en DNS",
                 "sin_registro_a": "existe en DNS pero sin A/AAAA (solo TXT/MX u otros): no es un activo web",
                 "sin_respuesta": "el resolver no contestó (timeout/SERVFAIL): repetir la comprobación",
             }.get(est, est or "no resuelve")))
+            continue
+        if a.get("estado_dns") == "sin_registro_a":
+            ok.append(dict(base, motivo="alias que publica la firma del correo, no una web"))
             continue
         if not a.get("resuelve"):
             destino = (a.get("cnames") or ["?"])[0].rstrip(".")
@@ -549,6 +584,11 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
             arreglar.append(dict(base, motivo=f"IP privada publicada en el DNS público ({' '.join(privadas)}): "
                                               "fuga de direccionamiento interno; inútil desde Internet",
                                  accion="mover el registro a la zona DNS interna (o borrarlo del DNS público)"))
+            continue
+        if privadas and not a.get("estado_web"):
+            revisar.append(dict(base, motivo=f"apunta a la vez a una IP pública y a otra privada ({' '.join(privadas)}): "
+                                             "no se ha visitado, no se sabe si funciona",
+                                accion="quitar la IP privada del DNS público y repetir la comprobación"))
             continue
         igual_a_todo = a.get("responde_igual_a_todo")     # servidor de un solo sitio (ver asset_inventory)
         # Si /robots.txt confirma que el balanceador no lo conoce, el código está desfasado: a revisar.
@@ -723,7 +763,7 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
     if en_uso:
         borrar = _respetar_en_uso(borrar, arreglar, revisar, migrados, en_uso, ok)
     return {"borrar": borrar, "arreglar": arreglar, "revisar": revisar, "migrados": migrados,
-            "ok": ok, "inactivos": inactivos, "inventariar": list(propias.values())}
+            "ok": ok, "inactivos": inactivos, "sin_comprobar": sin_comprobar, "inventariar": list(propias.values())}
 
 
 _RE_BORRAR = re.compile(r"\s*\(o borrar[^)]*\)|\s*;\s*si [^·;]*?borrar[^·]*|\s+o borrar[^·]*", re.I)
@@ -797,7 +837,8 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
     # Los inventarios anteriores no dicen activo por activo si se miraron los puertos.
     barrido_hecho = bool(inventario.get("puertos_barridos"))
     acciones = clasificar(activos, infra_configurada, propios, declarados, en_uso,
-                          apuntados_por_otros(activos, zone), barrido_hecho, comodines)
+                          apuntados_por_otros(activos, zone), barrido_hecho, comodines,
+                          destinos_de_comodines(comodines) if any(a.get("cname_colgante") for a in activos) else None)
     fecha_actual = (_fecha_de_ruta(os.path.basename(scan_dir or "")) or "").split(" ")[0]
     comparativa = comparar_con_anterior(activos, output_dir, domain, excluir_dir=scan_dir,
                                         fecha_actual=fecha_actual, base=base)
@@ -812,6 +853,7 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
         "inventariar": len(acciones["inventariar"]),
         "ok": len(acciones["ok"]),
         "inactivos": len(acciones["inactivos"]),
+        "sin_comprobar": len(acciones["sin_comprobar"]),
         "certificados_mal": len(inventario.get("certificados_con_problemas", []) or []),
         "certificados_mal_texto": cifra(len(inventario.get("certificados_con_problemas", []) or []), estado.de_certificados(inventario)),
         "huerfanos": len(inventario.get("huerfanos_balanceador", []) or []),
@@ -870,7 +912,8 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
           "  MIGRADO  = redirige a otro dominio de la casa (ejemplo.com → ejemplo.net). No es",
           "             un fallo: se borra cuando la migración termine.",
           "  INACTIVO = el nombre ya no está en DNS (NXDOMAIN). Lo recuerdan los logs de",
-          "             certificados; no hay nada que borrar, envejece solo.", ""]
+          "             certificados; no hay nada que borrar, envejece solo.",
+          "  SIN COMPROBAR = el DNS no contestó: no se sabe si el nombre existe.", ""]
     L += ["RESUMEN",
           f"  Nombres analizados      : {r['total']}  ({r['resuelven']} resuelven)",
           f"  BORRAR                  : {r['borrar']}",
@@ -881,6 +924,7 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
           f"  MIGRADOS                : {r.get('migrados', 0)}",
           f"  OK                      : {r['ok']}",
           f"  Inactivos (NXDOMAIN)    : {r['inactivos']}",
+          f"  Sin comprobar           : {r.get('sin_comprobar', 0)}",
           f"  Zona DNS cargada        : {'sí' if r['zona_cargada'] else 'no (pon la exportación de Route 53 en dns_zones/)'}",
           f"  Infra conocida cargada  : {'sí' if r['infra_configurada'] else 'no (rellena infra_conocida.json)'}"
           + (f"  ¡{r['inventariar']} IP(s) propias sin declarar! (ver bloque al final)" if r.get("inventariar") else ""),
@@ -951,7 +995,9 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
         L.append("  NOTA: el descubrimiento pasivo no es determinista; un nombre ausente se")
         L.append("        resuelve en vivo antes de darlo por borrado.")
     else:
-        L.append("CAMBIOS DESDE EL INVENTARIO ANTERIOR: no hay inventario previo de este dominio.")
+        L.append("CAMBIOS DESDE EL INVENTARIO ANTERIOR: "
+                 + (f"SIN COMPARAR: la base pedida ({cmp_['base_ilegible']}) no existe o no es un inventario."
+                    if cmp_.get("base_ilegible") else "no hay inventario previo de este dominio."))
         L.append(sub)
     L.append("")
 
@@ -963,7 +1009,7 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
                  f"({res['total_registros']} registros, {zona['en_zona']} hosts — {os.path.basename(res['ruta'])})")
         L.append(sub)
         if res.get("parcial"):
-            L.append("  ¡OJO! El fichero de zona es PARCIAL (JSON incompleto o pegado a medias):")
+            L.append(f"  ¡OJO! El fichero de zona es PARCIAL ({res.get('falta') or 'JSON incompleto o pegado a medias'}):")
             L.append("        'fuera de la zona' solo es fiable cuando se cargue la exportación completa.")
         if zona["comodines"]:
             L.append("  Comodines en la zona: " + "; ".join(zona["comodines"]))
@@ -988,6 +1034,8 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
         L.append(sub)
     L.append("")
 
+    if ac.get("sin_comprobar"):
+        bloque("SIN COMPROBAR — el DNS no contestó (no se sabe si existen)", ac["sin_comprobar"], con_accion=False)
     bloque("INACTIVOS — ya no están en DNS (no hay nada que borrar)", ac["inactivos"], con_accion=False)
     bloque("OK — en uso y sin problemas detectados", ac["ok"], con_accion=False)
 

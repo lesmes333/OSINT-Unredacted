@@ -23,6 +23,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 import time
 from html import escape
@@ -51,9 +52,15 @@ def _json(ruta: str) -> Dict:
         return {}
 
 
+def _cuando(ruta: str):
+    """La fecha está en la carpeta o en el nombre; la de modificación cambia al copiar outputs."""
+    m = re.findall(r"(\d{2})-(\d{2})-(\d{4})(?:_(\d{2})h(\d{2}))?", ruta)
+    return (*((m[-1][2], m[-1][1], m[-1][0], m[-1][3], m[-1][4]) if m else ("",) * 5), os.path.getmtime(ruta))
+
+
 def _ultimo(patron: str) -> str:
     rutas = glob.glob(patron)
-    return max(rutas, key=os.path.getmtime) if rutas else ""
+    return max(rutas, key=_cuando) if rutas else ""
 
 
 def cargar(outputs: str, fecha: str) -> Dict:
@@ -65,7 +72,7 @@ def cargar(outputs: str, fecha: str) -> Dict:
     datos["correos"], datos["origen"]["correos"] = _json(ruta), ruta if os.path.isfile(ruta) else ""
     datos["dominios"] = {}
     for ruta in sorted(glob.glob(os.path.join(outputs, f"*_{fecha}_*", "*_activos_*.json"))):
-        if "inventario" in os.path.basename(ruta):
+        if "_inventario_activos_" in os.path.basename(ruta):
             continue
         d = _json(ruta)
         if d.get("dominio_analizado"):
@@ -121,6 +128,9 @@ def bloques(datos: Dict) -> List:
     clases = vig.por_clase(hits)
     filas = c.get("filas") or []
     mal = [f for f in filas if f.get("comprometido")]
+    # Una cuenta sin hallazgos solo está limpia si contestaron todas las fuentes. Los ficheros
+    # antiguos no traen «sin_comprobar_en».
+    en_duda = [f for f in filas if not f.get("comprometido") and f.get("sin_comprobar_en")]
     resumen = []
     if v.get("status") == "ok":
         resumen.append(f"Lista de vigilancia ({len(v.get('elementos') or [])} elementos): "
@@ -144,7 +154,8 @@ def bloques(datos: Dict) -> List:
         stealer = [f for f in mal if f.get("tipo") == "infostealer"]
         resumen.append(f"Cuentas comprobadas: {len(mal)} de {len(filas)} comprometidas"
                        + (f", {c.get('antes_del_corte', 0)} con algo en circulación antes del {c['corte']}" if c.get("corte") else "")
-                       + (f"; {len(stealer)} por equipo infectado con infostealer." if stealer else "."))
+                       + (f"; {len(stealer)} por equipo infectado con infostealer" if stealer else "")
+                       + (f"; {len(en_duda)} sin concluir, porque alguna fuente no contestó." if en_duda else "."))
     for dom, d in (datos.get("dominios") or {}).items():
         hr = (((d.get("threat_intel") or {}).get("darkweb") or {}).get("dark_sources") or {}).get("infostealer") or {}
         if hr.get("status") == "success":
@@ -162,9 +173,9 @@ def bloques(datos: Dict) -> List:
                     + f". Consulta del {c.get('fecha', '')}.")]
         b.append(("tabla", ["Cuenta", "Comprometida", "Tipo más grave", "Antes del corte", "Con contraseña antes del corte",
                             "Lo más antiguo", "Lectura"],
-                  [[f["correo"] + (f" ({cc._contexto(f)})" if cc._contexto(f) else ""), "sí" if f["comprometido"] else "no",
+                  [[f["correo"] + (f" ({cc._contexto(f)})" if cc._contexto(f) else ""), cc._veredicto(f),
                     cc.NOMBRE_TIPO.get(f.get("tipo"), "—"), f.get("antes_del_corte") or "—",
-                    "sí" if f.get("con_contrasena_antes_del_corte") else "no", f.get("fecha_mas_antigua") or "—",
+                    cc.clave_antes_del_corte(f, c.get("corte", "")) or "—", f.get("fecha_mas_antigua") or "—",
                     f.get("lectura") or "—"] for f in filas]))
         for f in mal:
             b.append(("h3", f["correo"]))
@@ -185,9 +196,18 @@ def bloques(datos: Dict) -> List:
                   + ["Ninguna fuente gratuita enseña QUÉ credencial concreta salió de cada equipo: que la del servicio "
                      "estuviera entre ellas es una inferencia por fechas. Se confirma contra los hashes (Desarrollo) o con "
                      "la consulta de pago de la misma fuente."]))
-        limpias = [f["correo"] for f in filas if not f.get("comprometido")]
+        resto = [f for f in filas if not f.get("comprometido") and not f.get("sin_comprobar_en")]
+        limpias = [f["correo"] for f in resto if not f.get("pistas")]
         if limpias:
             b.append(("p", "Sin ningún hallazgo en ninguna fuente: " + ", ".join(limpias) + "."))
+        con_pistas = [f"{f['correo']} ({len(f['pistas'])})" for f in resto if f.get("pistas")]
+        if con_pistas:
+            b.append(("p", "Sin hallazgos confirmados, pero con pistas sin verificar que hay que leer (están en la comprobación "
+                           "de correos): " + ", ".join(con_pistas) + "."))
+        if en_duda:
+            b.append(("p", "Sin concluir: no se ha encontrado nada, pero no se pueden dar por limpias porque hubo fuentes que no contestaron."))
+            b.append(("ul", [f"{f['correo']}: no contestaron {cc._texto_sin_comprobar(c, f)}"
+                             + (f". Tiene además {len(f['pistas'])} pista(s) sin verificar" if f.get("pistas") else "") for f in en_duda]))
 
     # ---------- 3. Lista de vigilancia ----------
     b.append(("h2", "3. Lista de vigilancia: qué ha aparecido"))
@@ -328,7 +348,9 @@ def bloques(datos: Dict) -> List:
                          "si la contraseña filtrada sigue valiendo, lo comprueba Desarrollo contra los hashes.",
                          "A quien tiene el equipo infectado: que lo limpie ANTES de poner la contraseña nueva."]))
     elif filas:
-        b.append(("p", f"Lista de cuentas: ninguna de las {len(filas)} comprobadas aparece comprometida."))
+        b.append(("p", f"Lista de cuentas: ninguna de las {len(filas)} comprobadas aparece comprometida"
+                       + (f", pero {len(en_duda)} {'está' if len(en_duda) == 1 else 'están'} sin concluir: hay que repetir la comprobación antes de descartarlas."
+                          if en_duda else ".")))
     else:
         b.append(("p", "Lista de cuentas: no se ha comprobado ninguna en esta fecha, así que de esas personas no se sabe nada."))
     # Las que ha encontrado el escaneo de cada dominio; la misma persona sale en varios.

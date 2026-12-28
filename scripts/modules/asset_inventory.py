@@ -31,6 +31,7 @@ puertos sensibles. Se puede desactivar por completo con --no-portscan.
 import codecs
 import csv
 import errno
+import html
 import io
 import json
 import os
@@ -49,7 +50,7 @@ import dns.resolver
 from . import estado, hosting, red
 from .discovery import huella_servicio_abandonado, servicio_abandonado as _servicio_abandonado
 from .dns_zone import KnownInfra
-from .utils import celda_csv, escribir_atomico, get_logger, make_session, run_parallel
+from .utils import celda_csv, escribir_atomico, get_logger, make_session, run_parallel, trozos
 from .entornos import (  # noqa: F401 (también se usan desde aquí)
     PORT_CATALOG, PORT_PROFILES, classify_environment,
 )
@@ -86,6 +87,17 @@ def _resolver() -> dns.resolver.Resolver:
     return r
 
 
+# Firma DKIM o SPF en uso. «v=spf1 -all» o una verificación cualquiera también las tiene un dominio abandonado.
+_RE_TEXTO_DE_CORREO = re.compile(r"v=dkim1|\bp=[a-z0-9+/]{40}|v=spf1\s+(?!-all)", re.I)
+
+
+def _da_texto(r, host: str) -> bool:
+    try:
+        return any(_RE_TEXTO_DE_CORREO.search(str(t)) for t in r.resolve(host, "TXT"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def resolve_host(host: str) -> Dict:
     """Resuelve un host: CNAME, A y AAAA, y la cadena de alias completa.
 
@@ -97,7 +109,7 @@ def resolve_host(host: str) -> Dict:
     """
     r = _resolver()
     out = {"host": host, "cnames": [], "cadena_cname": [], "ips": [], "ipv6": [],
-           "nxdomain": False, "estado_dns": ""}
+           "nxdomain": False, "estado_dns": "", "sin_contestar": []}
     try:
         ans = r.resolve(host, "CNAME")
         for rdata in ans:
@@ -108,7 +120,7 @@ def resolve_host(host: str) -> Dict:
         return out
     except Exception:  # noqa: BLE001
         pass
-    sin_registro = sin_contestar = 0
+    sin_registro = 0
     for rtype, key in (("A", "ips"), ("AAAA", "ipv6")):
         try:
             ans = r.resolve(host, rtype)
@@ -126,7 +138,7 @@ def resolve_host(host: str) -> Dict:
             # (p. ej. solo TXT/MX). No es un nombre borrado: es un nombre sin IP.
             sin_registro += 1
         except Exception:  # noqa: BLE001
-            sin_contestar += 1
+            out["sin_contestar"].append(rtype)
     # La consulta CNAME pudo agotar el tiempo y la A no: el alias se ve igual en
     # la respuesta. Sin él, un SaaS pasaría por una máquina propia.
     if not out["cnames"] and out["cadena_cname"]:
@@ -141,11 +153,12 @@ def resolve_host(host: str) -> Dict:
     #   sin_respuesta   → el resolver no contestó (timeout/SERVFAIL)
     if out["ips"] or out["ipv6"]:
         out["estado_dns"] = "resuelve"
-    elif out["cnames"] and sin_contestar and not out["nxdomain"]:
+    elif out["cnames"] and out["sin_contestar"] and not out["nxdomain"]:
         # Hay alias, pero el DNS no dijo si su destino tiene IP: no es «no tiene».
         out["estado_dns"] = "sin_respuesta"
     elif out["cnames"]:
-        out["estado_dns"] = "cname_sin_ip"
+        # Un alias también sirve para que otro publique un texto (la firma del correo): sin IP es como tiene que estar.
+        out["estado_dns"] = "sin_registro_a" if not out["nxdomain"] and _da_texto(r, host) else "cname_sin_ip"
     elif out["nxdomain"]:
         out["estado_dns"] = "nxdomain"
     elif sin_registro == 2:
@@ -163,6 +176,17 @@ def _se_puede_visitar(activo: Dict) -> bool:
     """
     ips = [*(activo.get("ips") or []), *(activo.get("ipv6") or [])]
     return bool(activo.get("resuelve")) and all(hosting.ip_publica(ip) for ip in ips)
+
+
+def _publica_y_privada(activo: Dict) -> bool:
+    """Está en Internet, pero no se visita porque el nombre también lleva a una IP privada."""
+    return not _se_puede_visitar(activo) and any(
+        hosting.ip_publica(ip) for ip in [*(activo.get("ips") or []), *(activo.get("ipv6") or [])])
+
+
+def _sin_a(r: Dict) -> bool:
+    """¿Falta saber si tiene IPv4? Con la AAAA contestada parece un nombre «solo IPv6» y no lo es."""
+    return r.get("estado_dns", "sin_respuesta") == "sin_respuesta" or "A" in (r.get("sin_contestar") or [])
 
 
 def _saltos_cname(respuesta) -> List[str]:
@@ -320,7 +344,7 @@ def _leer_cuerpo(r, plazo: float) -> bytes:
     """Cuerpo de la respuesta, con tope de tamaño y de tiempo total."""
     partes, total, fin = [], 0, time.monotonic() + plazo
     try:
-        for trozo in r.iter_content(65536):
+        for trozo in trozos(r):
             partes.append(trozo)
             total += len(trozo)
             if total >= _MAX_CUERPO or time.monotonic() > fin:
@@ -345,12 +369,15 @@ def _texto_cuerpo(r, datos: bytes) -> str:
         # Decodificador incremental: el corte a 20.000 puede partir un carácter.
         return codecs.getincrementaldecoder("utf-8")().decode(datos)
     except UnicodeDecodeError:
-        return datos.decode("latin-1")
+        # Un byte suelto estropeado no hace latin-1 a una página UTF-8.
+        texto = datos.decode("utf-8", "replace")
+        malos = texto.count("\ufffd")
+        return texto if malos < sum(c > "\x7f" for c in texto) - malos else datos.decode("latin-1")
 
 
 def _titulo(texto: str) -> str:
     m = re.search(r"<title[^>]*>(.*?)</title>", texto, re.I | re.S)
-    return re.sub(r"\s+", " ", m.group(1)).strip()[:120] if m else ""
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", html.unescape(m.group(1))).strip()[:120] if m else ""
 
 
 # Cabeceras de seguridad que se anotan de cada web (sin peticiones de más).
@@ -563,7 +590,7 @@ def _tls_valido(activo: Dict) -> bool:
 
 
 def _host_de_url(url: str) -> str:
-    m = re.match(r"https?://([^/:?#]+)", url or "")
+    m = re.match(r"(?:https?:)?//([^/:?#]+)", url or "", re.I)
     return m.group(1).lower().rstrip(".") if m else ""
 
 
@@ -584,6 +611,7 @@ def classify_web_state(activo: Dict, huellas: Dict[str, Dict], propios: Sequence
         solo_http          → 80 responde y 443 no
         sin_web            → resuelve pero no hay servicio web
         no_resuelve        → sin IP
+        (vacío)            → sin comprobar: también apunta a una IP privada y no se visita
     """
     if not activo.get("resuelve"):
         return {"estado": "no_resuelve", "detalle": ""}
@@ -627,6 +655,8 @@ def classify_web_state(activo: Dict, huellas: Dict[str, Dict], propios: Sequence
 
     principal = r443 or r80
     if principal is None:
+        if _publica_y_privada(activo):
+            return {"estado": "", "detalle": "sin comprobar: el nombre también apunta a una IP privada"}
         if 443 in puertos_abiertos or 80 in puertos_abiertos:
             return {"estado": "caido", "detalle": "puerto web abierto pero sin respuesta HTTP"}
         if activo.get("tras_cdn"):
@@ -1056,12 +1086,19 @@ class AssetInventory:
                 resultados[res["host"]] = res
         # Segundo intento, con menos prisa, para los que el DNS no contestó: con
         # cientos de consultas a la vez, un timeout suelto es lo normal.
-        mudos = [h for h in self.hosts if resultados.get(h, {}).get("estado_dns", "sin_respuesta") == "sin_respuesta"]
+        mudos = [h for h in self.hosts if _sin_a(resultados.get(h, {}))]
         if mudos:
             for _, res in run_parallel(resolve_host, mudos, max_workers=8, label="resolucion_2"):
-                if isinstance(res, dict):
-                    resultados[res["host"]] = res
-        mudos = [h for h in mudos if resultados.get(h, {}).get("estado_dns", "sin_respuesta") == "sin_respuesta"]
+                if not isinstance(res, dict):
+                    continue
+                # Lo que se supo a la primera (la IPv6) no se pierde porque ahora no conteste.
+                v6 = resultados.get(res["host"], {}).get("ipv6")
+                if v6 and res["estado_dns"] == "sin_respuesta":
+                    continue
+                if v6 and "AAAA" in (res.get("sin_contestar") or []):
+                    res["ipv6"] = v6
+                resultados[res["host"]] = res
+        mudos = [h for h in mudos if _sin_a(resultados.get(h, {}))]
         self.cobertura["dns"] = estado.por_cobertura(
             len(self.hosts) - len(mudos), len(self.hosts), f"el DNS no contestó por {len(mudos)} nombre(s)")
         if mudos:
@@ -1312,6 +1349,8 @@ class AssetInventory:
             motivo = "no resuelve"
         elif fuera:
             motivo = fuera[0]
+        elif not v4 and activo.get("ipv4_sin_comprobar"):
+            motivo = "el DNS no contestó por su IPv4"
         elif not v4:
             motivo = "solo tiene IPv6, que no se barre"
         elif not self.scan_ports:
@@ -1380,9 +1419,16 @@ class AssetInventory:
         return sorted(nuevos)
 
     # ---------- 4. huella HTTP ----------
+    @staticmethod
+    def _motivo_mixtos(n: int) -> str:
+        return f"{n} nombre(s) apuntan también a una IP privada y no se visitan"
+
     def _http_fingerprint(self, activos: List[Dict]) -> None:
         objetivos: List[Tuple[str, int]] = []
+        mixtos = sum(map(_publica_y_privada, activos))
         for a in activos:
+            if not _se_puede_visitar(a):
+                continue
             vistos: Set[int] = set()
             for p in a.get("puertos_abiertos", []):
                 if p["puerto"] in _HTTP_PORTS:
@@ -1392,11 +1438,12 @@ class AssetInventory:
             # no haya barrido (--no-portscan) o la IP esté tras un CDN (que no
             # se barre): el estado del servicio web es lo que dice si un DNS
             # sirve para algo. Son dos peticiones por activo.
-            if _se_puede_visitar(a):
-                for puerto in (443, 80):
-                    if puerto not in vistos:
-                        objetivos.append((a["host"], puerto))
+            for puerto in (443, 80):
+                if puerto not in vistos:
+                    objetivos.append((a["host"], puerto))
         if not objetivos:
+            if mixtos:
+                self.cobertura["http"] = estado.por_cobertura(0, mixtos * 2, self._motivo_mixtos(mixtos))
             return
         objetivos_set = set(objetivos)
         log.info(f"[*] Identificando {len(objetivos)} servicio(s) web expuestos...")
@@ -1443,8 +1490,9 @@ class AssetInventory:
                 if par in por_par and res["status"] < 500:
                     res["inestable"] = True      # falló y luego contestó bien
                 por_par[par] = res
-        self.cobertura["http"] = estado.por_cobertura(
-            len(terminados), len(objetivos_set), "se agotó el tiempo de la fase")
+        self.cobertura["http"] = estado.por_cobertura(len(terminados), len(objetivos_set) + mixtos * 2, "; ".join(
+            [*(["se agotó el tiempo de la fase"] if len(terminados) < len(objetivos_set) else []),
+             *([self._motivo_mixtos(mixtos)] if mixtos else [])]))
         if len(terminados) < len(objetivos_set):
             log.warning(f"    [!] {len(objetivos_set) - len(terminados)} sondeo(s) web sin hacer por falta de tiempo "
                         "(sube HTTP_PROBE_BUDGET_S)")
@@ -1469,6 +1517,8 @@ class AssetInventory:
         propias: Set[str] = set()
         for a in activos:
             for ip in a.get("ips", []):
+                if not hosting.ip_publica(ip):      # contestaría el router de quien lanza el análisis
+                    continue
                 cuenta[ip] = cuenta.get(ip, 0) + 1
                 if not a.get("es_tercero") and not a.get("tras_cdn"):
                     propias.add(ip)
@@ -1492,9 +1542,13 @@ class AssetInventory:
     # ---------- 4ter. certificados ----------
     def _check_certs(self, activos: List[Dict]) -> None:
         if not self.check_certs:
+            self.cobertura["tls"] = estado.consulta(estado.OMITIDO, "--no-certs")
             return
         objetivos = [a for a in activos if _se_puede_visitar(a)]
+        mixtos = sum(map(_publica_y_privada, activos))
         if not objetivos:
+            if mixtos:
+                self.cobertura["tls"] = estado.por_cobertura(0, mixtos, self._motivo_mixtos(mixtos))
             return
         log.info(f"[*] Comprobando el certificado TLS de {len(objetivos)} activo(s)...")
         timeout = float(os.getenv("TLS_CHECK_TIMEOUT", "6"))
@@ -1527,10 +1581,15 @@ class AssetInventory:
         if repetir:
             _pasada(repetir, timeout * 2)
         ajenos = self._descartar_inspeccionados(objetivos)
-        self.cobertura["tls"] = estado.por_cobertura(
-            len(hechos - ajenos), len(objetivos),
-            f"tu red inspecciona el HTTPS: el certificado que llega es de «{', '.join(self.inspectores)}» y no el del "
-            "dominio" if ajenos else "se agotó el tiempo de la fase")
+        motivos = []
+        if ajenos:
+            motivos.append(f"tu red inspecciona el HTTPS: el certificado que llega es de «{', '.join(self.inspectores)}» y "
+                           "no el del dominio")
+        elif len(hechos) < len(objetivos):
+            motivos.append("se agotó el tiempo de la fase")
+        if mixtos:
+            motivos.append(self._motivo_mixtos(mixtos))
+        self.cobertura["tls"] = estado.por_cobertura(len(hechos - ajenos), len(objetivos) + mixtos, "; ".join(motivos))
         if len(hechos) < len(objetivos):
             log.warning(f"    [!] {len(objetivos) - len(hechos)} certificado(s) sin comprobar por falta de tiempo "
                         "(sube TLS_CHECK_BUDGET_S)")
@@ -1710,6 +1769,7 @@ class AssetInventory:
                 "cname_reclamable": {},
                 "servicio_abandonado": {},
                 "resuelve": bool(ips),
+                "ipv4_sin_comprobar": "A" in (r.get("sin_contestar") or []),
                 "proveedor": proveedor or "desconocido",
                 "servicio_cloud": servicio,
                 "region": region,

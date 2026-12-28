@@ -34,7 +34,7 @@ import requests
 
 from .ioc_extractor import ocultar_credenciales
 from .utils import escribir_atomico, get_logger, motivo_de_red
-from . import avisos, cambios_amenazas, estado, vigilancia
+from . import avisos, cambios_amenazas, diffing, estado, vigilancia
 
 log = get_logger()
 
@@ -55,7 +55,7 @@ def ips_propias(output_dir: str, dominio: str) -> Dict[str, List[str]]:
     if not rutas:
         return {}
     try:
-        with open(max(rutas, key=os.path.getmtime), encoding="utf-8") as fh:
+        with open(max(rutas, key=diffing._momento), encoding="utf-8") as fh:
             inv = json.load(fh)
     except (OSError, ValueError) as e:
         log.warning("   [!] Diario: inventario de %s ilegible (%s); hoy no se comprueban sus IP", dominio, e)
@@ -127,11 +127,11 @@ def anteriores(output_dir: str, dominio: str, hoy: str) -> List[Dict]:
     slug = dominio.replace(".", "_")
     rutas = glob.glob(os.path.join(output_dir, "diario_*", f"{slug}_diario_*.json"))
     rutas += [r for r in glob.glob(os.path.join(output_dir, f"{slug}_*", f"{slug}_activos_*.json"))
-              if "inventario" not in os.path.basename(r)]
+              if "_inventario_activos_" not in os.path.basename(r)]
     # Las de hoy fuera ANTES de cortar: con una pasada cada hora, a mediodía ya no quedaba
     # ninguna de otro día con la que comparar y dejaba de avisar.
     dia = "-".join(reversed(hoy.split("-")))
-    rutas = sorted((r for r in rutas if dia not in os.path.basename(os.path.dirname(r))), key=os.path.getmtime, reverse=True)
+    rutas = sorted((r for r in rutas if dia not in os.path.basename(os.path.dirname(r))), key=diffing._momento, reverse=True)
     out = []
     for ruta in rutas[:12]:
         try:

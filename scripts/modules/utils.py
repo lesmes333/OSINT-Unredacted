@@ -18,11 +18,14 @@ import re
 import socket
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeout
 from typing import Any, Callable, Iterable, List, Optional, Tuple
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import HTTPError
+from urllib3.response import HTTPResponse
 
 try:
     from urllib3.util.retry import Retry
@@ -46,6 +49,21 @@ def get_logger() -> logging.Logger:
     return logging.getLogger(_LOGGER_NAME)
 
 
+# Lo que una web pone en su título puede borrar la pantalla o cambiar el título de la ventana.
+_RE_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def sin_control(texto: str) -> str:
+    """Quita los caracteres de control (deja el salto de línea y el tabulador)."""
+    return _RE_CONTROL.sub("", texto)
+
+
+class _SinControl(logging.Formatter):
+    """Limpia el mensaje ya montado: vale para todo lo que se registre, venga de donde venga."""
+    def format(self, record):
+        return sin_control(super().format(record))
+
+
 def setup_logging(verbose: bool = False, quiet: bool = False) -> logging.Logger:
     """
     Configura el logger global.
@@ -67,8 +85,8 @@ def setup_logging(verbose: bool = False, quiet: bool = False) -> logging.Logger:
 
     handler = logging.StreamHandler(sys.stdout)
     terminal = bool(getattr(sys.stdout, "isatty", lambda: False)())
-    handler.setFormatter(logging.Formatter("%(message)s") if terminal
-                         else logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+    handler.setFormatter(_SinControl("%(message)s") if terminal
+                         else _SinControl("%(asctime)s %(message)s", "%H:%M:%S"))
     handler.setLevel(level)
     logger.addHandler(handler)
     logger.setLevel(level)
@@ -118,9 +136,29 @@ def make_session(
     return session
 
 
+def trozos(r, tam: int = 65536):
+    """El cuerpo de una respuesta abierta con stream=True, según va llegando.
+
+    `iter_content` no devuelve nada hasta llenar el trozo: con una web que suelta un
+    byte de vez en cuando, quien lee no llegaba a mirar su reloj.
+    """
+    crudo = getattr(r, "raw", None)
+    if not isinstance(crudo, HTTPResponse):
+        yield from r.iter_content(tam)
+        return
+    try:
+        while trozo := crudo.read1(tam, decode_content=True):
+            yield trozo
+    except HTTPError as e:      # quien llama espera los errores de requests, como los da iter_content
+        raise requests.exceptions.ConnectionError(e) from e
+
+
 # ============================================================
 # CONCURRENCIA
 # ============================================================
+CADA_CUANTO_AVISAR = 30.0       # segundos entre avisos de por dónde va un paso largo
+
+
 def run_parallel(
     func: Callable,
     items: Iterable,
@@ -150,9 +188,13 @@ def run_parallel(
 
     executor = ThreadPoolExecutor(max_workers=workers)
     future_to_item = {executor.submit(func, item): item for item in items}
+    avisado = time.monotonic()
     try:
         for future in as_completed(future_to_item, timeout=timeout):
             item = future_to_item[future]
+            if time.monotonic() - avisado >= CADA_CUANTO_AVISAR:     # con miles de nombres parecería colgado
+                avisado = time.monotonic()
+                logger.info(f"    [i] sigue en marcha: {len(results)} de {len(items)}")
             try:
                 results.append((item, future.result()))
             except Exception as exc:  # noqa: BLE001
@@ -251,6 +293,9 @@ def leer_dominio(texto: str) -> str:
     return t
 
 
+_RE_ETIQUETA = re.compile(r"\w(?:[\w-]{0,61}\w)?")
+
+
 def clean_subdomain(sub: str, base_domain: str) -> Optional[str]:
     """
     Normaliza un subdominio: quita esquemas, puertos, wildcards y espacios.
@@ -265,9 +310,12 @@ def clean_subdomain(sub: str, base_domain: str) -> Optional[str]:
     # Quitar puerto y credenciales
     sub = sub.split(":")[0]
     sub = sub.split("@")[-1]
+    # Un espacio codificado delante («%20www») es de quien pegó mal la dirección: el nombre vale.
+    sub = re.sub(r"^(?:%20)+", "", sub)
     # Quitar wildcard y punto inicial
     sub = sub.lstrip("*.").strip(".")
-    if not sub:
+    # Las fuentes traen de todo: «a..ejemplo.com», «<b>.ejemplo.com», «Ejemplo SL vpn.ejemplo.com».
+    if not sub or not all(_RE_ETIQUETA.fullmatch(e) for e in sub.split(".")):
         return None
     if sub == base_domain or sub.endswith("." + base_domain):
         return sub

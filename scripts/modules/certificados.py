@@ -7,6 +7,8 @@ import ssl
 import tempfile
 from typing import Dict, List, Sequence
 
+from .utils import sin_control
+
 
 # ============================================================
 # Certificados TLS
@@ -49,11 +51,11 @@ def _fill_cert_fields(out: Dict, cert: Dict, host: str) -> None:
     for field in cert.get("subject", ()):
         for k, v in field:
             if k == "commonName":
-                out["cn"] = v
-                names.append(v)
+                out["cn"] = sin_control(v)
+                names.append(out["cn"])
     for typ, val in cert.get("subjectAltName", ()):
         if typ == "DNS":
-            names.append(val)
+            names.append(sin_control(val))
     out["nombres"] = sorted({n.lower() for n in names})
     out["wildcard"] = any(n.startswith("*.") for n in out["nombres"])
     out["cubre_nombre"] = _cert_name_matches(host, out["nombres"])
@@ -61,7 +63,7 @@ def _fill_cert_fields(out: Dict, cert: Dict, host: str) -> None:
     for field in cert.get("issuer", ()):
         for k, v in field:
             emisor[k] = v
-    out["emisor"] = emisor.get("organizationName") or emisor.get("commonName") or ""
+    out["emisor"] = sin_control(emisor.get("organizationName") or emisor.get("commonName") or "")
     out["autofirmado"] = cert.get("issuer") == cert.get("subject")
     try:
         caduca = _dt.datetime.strptime(cert["notAfter"], "%b %d %H:%M:%S %Y %Z")
@@ -97,7 +99,7 @@ def check_tls(host: str, port: int = 443, timeout: float = 6.0) -> Dict:
         out["comprobado"], out["valido"] = True, True
         _fill_cert_fields(out, cert, host)
         if out["dias_restantes"] is not None and out["dias_restantes"] <= 15:
-            out["problema"] = f"caduca en {out['dias_restantes']} días ({out['caduca_el']})"
+            out["problema"] = f"caduca en {out['dias_restantes']} {'día' if out['dias_restantes'] == 1 else 'días'} ({out['caduca_el']})"
         return out
     except ssl.SSLCertVerificationError as e:
         out["comprobado"] = True

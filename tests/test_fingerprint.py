@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -18,8 +19,7 @@ from scripts.modules import fingerprint as fpm  # noqa: E402
 
 # «docker» de pega. «compose run» hace de cliente y de contenedor: escribe lo que
 # escribiría el lanzador y se queda esperando con las webs lentas. «rm -f» lo mata.
-_DOCKER = r'''#!%s
-import json, os, signal, sys, time
+_DOCKER = r'''import json, os, signal, sys, time
 base, a = os.environ["FP_PRUEBA"], sys.argv[1:]
 with open(os.path.join(base, "llamadas"), "a") as fh:
     fh.write(json.dumps(a) + "\n")
@@ -62,7 +62,7 @@ else:
         dormir()
     dns = {"Apple iCloud Mail": {"version": ""}, "Amazon SES": {"version": ""}, "Amazon Web Services": {"version": ""}}
     print(json.dumps({u: {**tec, **dns} for u in urls}))
-''' % sys.executable
+'''
 
 
 class _PopenSinEspera(subprocess.Popen):
@@ -95,8 +95,11 @@ class ConDocker(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
         docker = os.path.join(self.dir, "docker")
-        with open(docker, "w", encoding="utf-8") as fh:
+        with open(docker + ".py", "w", encoding="utf-8") as fh:
             fh.write(_DOCKER)
+        # Con sh por medio: la línea «#!» no admite un Python en una ruta con espacios.
+        with open(docker, "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(docker + ".py")} "$@"\n')
         os.chmod(docker, os.stat(docker).st_mode | stat.S_IXUSR)
         self.clon = os.path.join(self.dir, "wappalyzer-next")
         os.makedirs(os.path.join(self.clon, "wappalyzer", "data"))

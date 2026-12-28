@@ -92,6 +92,15 @@ def graduar(hits: List[Dict]) -> List[Dict]:
     return resumen
 
 
+def en_unicode(dominio: str) -> str:
+    """«españa-gas.es» a partir de «xn--espaa-gas-o6a.es»: como lo escribe la gente."""
+    try:
+        import idna
+        return idna.decode(dominio)
+    except (ImportError, UnicodeError):
+        return dominio
+
+
 def es_amplio(item: Dict, propios: List[str]) -> bool:
     """¿El elemento es un nombre que aparece legítimamente por todas partes? Un
     dominio propio, o el nombre de la marca a secas (la primera etiqueta de un
@@ -102,6 +111,7 @@ def es_amplio(item: Dict, propios: List[str]) -> bool:
     if item["tipo"] != "termino":
         return False
     dominios = [p.lower() for p in propios if "." in p and "@" not in p]
+    dominios += [en_unicode(d) for d in dominios if "xn--" in d]
     return v in _marca(dominios) or any(v == d or d.endswith("." + v) for d in dominios)
 
 
@@ -214,7 +224,9 @@ def _regla_que_casa(h: Dict, reglas: List[Dict]) -> Optional[Dict]:
             continue
         por, v = r["por"], r["valor"]
         url = str(h.get("url") or "").lower()
-        if por == "id" and h.get("id") == v or por == "url" and url.rstrip("/") == v.rstrip("/"):
+        # Una regla escrita con el identificador antiguo de IntelX vale para lo que había al escribirla.
+        antigua = h.get("id_previo") == v and (not r.get("fecha") or str(h.get("fecha") or "") <= r["fecha"])
+        if por == "id" and (h.get("id") == v or antigua) or por == "url" and url.rstrip("/") == v.rstrip("/"):
             return r
         # Una regla ancha no puede callar una filtración: solo «id» o la URL exacta.
         if h.get("incluye_contrasena") or h.get("capa") in ("infostealers", "leaksites"):
@@ -241,10 +253,10 @@ def separar_revisadas(hits: List[Dict], reglas: List[Dict]) -> Tuple[List[Dict],
 
 
 def _dedup(hits: List[Dict]) -> List[Dict]:
-    vistos, out = set(), []
+    """Una por identificador; si dos lo comparten, la que lleva contraseña."""
+    por_id: Dict[str, Dict] = {}
     for h in hits:
-        if h["id"] in vistos:
-            continue
-        vistos.add(h["id"])
-        out.append(h)
-    return out
+        ya = por_id.get(h["id"])
+        if ya is None or h.get("incluye_contrasena") and not ya.get("incluye_contrasena"):
+            por_id[h["id"]] = h
+    return list(por_id.values())

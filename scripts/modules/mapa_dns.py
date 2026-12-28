@@ -23,7 +23,7 @@ from collections import Counter, OrderedDict
 from html import escape
 from typing import Dict, List, Optional, Tuple
 
-from . import enlaces
+from . import enlaces, estado
 from .utils import escribir_atomico
 
 # código → (orden, qué hacer, color Excel, color web, explicación para cualquiera)
@@ -56,7 +56,12 @@ WEB = {
     "sitio_por_defecto": "Responde lo mismo que un nombre inventado",
     "restringido": "Pide usuario y contraseña", "sin_contenido": "Página no encontrada (404)",
     "caido": "Caído (error del servidor)", "backend_apagado": "Apagado (sin servicio detrás)",
-    "solo_http": "Solo sin cifrar (HTTP)", "sin_web": "No tiene web", "no_resuelve": "No existe en DNS",
+    "solo_http": "Solo sin cifrar (HTTP)", "sin_web": "No tiene web", "": "Sin comprobar", "no_resuelve": "No existe en DNS",
+}
+# «No resuelve» son cosas distintas: solo el NXDOMAIN dice que el nombre no existe.
+SIN_IP = {
+    "sin_respuesta": "No se sabe: el DNS no contestó", "sin_registro_a": "Existe en el DNS, pero no es una web",
+    "cname_sin_ip": "Es un alias que no lleva a ninguna máquina", "cname_colgante": "Es un alias de algo que ya no existe",
 }
 # Un certificado que comparten al menos estos nombres se trata como una sola tarea.
 MIN_GRUPO_CERT = 4
@@ -71,6 +76,10 @@ def _fecha(iso: str) -> str:
 def _dias(n) -> str:
     n = abs(int(n))
     return "1 día" if n == 1 else f"{n} días"
+
+
+def _cuenta(n: int, uno: str, varios: str) -> str:
+    return f"{n} {uno if n == 1 else varios}"
 
 
 def _mayus(s: str) -> str:
@@ -145,7 +154,7 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
     est = a.get("estado_web", "")
     detalle = a.get("estado_web_detalle", "") or ""
 
-    if cat == "inactivos":
+    if cat in ("inactivos", "sin_comprobar"):       # en los JSON de antes iban juntos
         if "sin a/aaaa" in m:
             return "NO_EXISTE", "Existe en el DNS pero no apunta a ninguna máquina (solo correo o verificación).", "Nada.", ""
         if "no contestó" in m:
@@ -155,6 +164,10 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
     if cat == "borrar":
         if a.get("cname_colgante") or "cname colgante" in m:
             destino = (a.get("cnames") or ["?"])[0].rstrip(".")
+            if x.get("comodin_dudoso"):
+                return ("BORRAR", f"Apunta a un servicio externo que ya no existe ({destino}). Peligro: otra persona podría registrarlo y "
+                        f"publicar una web con nuestro nombre. Hay además un comodín ({x['comodin']}) que tampoco lleva a ningún sitio.",
+                        f"Borrar cuanto antes el registro {x['comodin']} y, si este nombre tiene registro propio, borrarlo también.", "URGENTE")
             if x.get("comodin"):
                 return ("BORRAR", f"El DNS contesta a cualquier nombre con un comodín ({x['comodin']}) que apunta a un servicio que ya no "
                         f"existe ({destino}). Peligro: otra persona podría registrarlo y publicar webs con nuestro nombre.",
@@ -377,6 +390,8 @@ def construir(inventario: Dict, higiene: Dict, dominio: str = "", expuestos: Opt
     consultado = bool((higiene.get("resumen") or {}).get("codigo_consultado"))
     nuevos = set((higiene.get("comparativa") or {}).get("nuevos", []))
     hay_anterior = bool((higiene.get("comparativa") or {}).get("disponible"))
+    consulta = higiene.get("consulta") or {}
+    parcial = "" if consulta.get("estado") == estado.OK else consulta.get("motivo") or "la comprobación no fue completa"
     nuevos_cert: Dict[str, str] = {}
     for t in sorted((a.get("tls") or {} for a in por_host.values()), key=lambda t: t.get("caduca_el") or ""):
         if t.get("cn") and (t.get("dias_restantes") or 0) > 30:
@@ -406,7 +421,9 @@ def construir(inventario: Dict, higiene: Dict, dominio: str = "", expuestos: Opt
                 "ip": x.get("ip", ""),
                 "cname": ((a.get("cnames") or [""])[0] or "").rstrip("."), "region": a.get("region") or "",
                 "limpieza": (quitar := limpieza(codigo, x, a)), "antes": antes_de_quitar(quitar, x, a),
-                "web": WEB.get(a.get("estado_web", ""), a.get("estado_web", "")),
+                "web": (SIN_IP.get(a.get("estado_dns", "")) if a.get("estado_web") == "no_resuelve" else "")
+                       or WEB.get(a.get("estado_web", ""), a.get("estado_web", "")),
+                "sin_dns": cat in ("inactivos", "sin_comprobar") and codigo == "REVISAR", "higiene_parcial": parcial,
                 "cert": cert, "cert_texto": cert["texto"],
                 "declarado": _declarado(x, consultado),
                 "nuevo": "Sí" if x["host"] in nuevos and hay_anterior else "",
@@ -550,9 +567,25 @@ def cifras_certificados(filas: List[Dict]) -> Dict:
            "resto": len(con_problema) - len(tarea),
            "tareas": sum(1 for f in tarea if not f["grupo_cert"]) + len({f["grupo_cert"] for f in tarea if f["grupo_cert"]}),
            "terceros": sum(1 for f in filas if f["tercero"] and f["cert"]["tipo"] in malos)}
-    out["texto"] = (f"{out['nombres']} nombre(s) propios tienen un problema de certificado: {out['a_corregir']} hay que "
-                    f"corregirlos ({out['tareas']} tarea(s)) y {out['resto']} son nombres por borrar, confirmar o migrados")
+    out["texto"] = (f"{_cuenta(out['nombres'], 'nombre propio tiene', 'nombres propios tienen')} un problema de certificado: "
+                    f"{_cuenta(out['a_corregir'], 'hay que corregirlo', 'hay que corregirlos')} ({_cuenta(out['tareas'], 'tarea', 'tareas')}) y "
+                    f"{_cuenta(out['resto'], 'es un nombre por borrar, confirmar o migrado', 'son nombres por borrar, confirmar o migrados')}")
     return out
+
+
+def _nada_que_borrar(filas: List[Dict]) -> str:
+    """Solo se afirma que no queda nada muerto si la higiene de todos los dominios se comprobó entera."""
+    motivos: Dict[str, str] = {}
+    for f in filas:
+        motivos[f["dominio"]] = (motivos.get(f["dominio"]) or f.get("higiene_parcial", "la comprobación no fue completa")
+                                 or ("el DNS no contestó por algún nombre" if f.get("sin_dns") else ""))
+    parciales = {d: m for d, m in motivos.items() if m}
+    if filas and not parciales:
+        return "No queda ningún nombre muerto por borrar."
+    distintos = list(dict.fromkeys(parciales.values()))
+    porque = (": " + distintos[0] if len(distintos) == 1 and len(parciales) == len(motivos) else
+              ": " + "; ".join(f"{d} ({m})" for d, m in parciales.items()) if parciales else "")
+    return f"Ningún nombre propuesto para borrar, pero no se puede descartar que los haya{porque}."
 
 
 def resumen(filas: List[Dict]) -> Dict:
@@ -564,19 +597,24 @@ def resumen(filas: List[Dict]) -> Dict:
     cert_sueltos = sum(1 for f in filas if f["codigo"] == "CERT" and not f["grupo_cert"])
     lista = tareas(filas)
     urgentes = [t for t in lista if t["prioridad"] in ("URGENTE", "ALTA")]
-    vivos = sum(n for c, n in total.items() if c != "NO_EXISTE")
+    mudos = sum(1 for f in filas if f.get("sin_dns"))
+    vivos = len(filas) - total["NO_EXISTE"] - mudos
     frases = []
-    frases.append(f"Se han revisado {len(filas)} nombres: {vivos} existen hoy en el DNS y "
-                  f"{total['NO_EXISTE']} ya estaban borrados.")
+    frases.append(f"{'Se ha' if len(filas) == 1 else 'Se han'} revisado {_cuenta(len(filas), 'nombre', 'nombres')}: "
+                  f"{_cuenta(vivos, 'existe', 'existen')} hoy en el DNS y "
+                  f"{_cuenta(total['NO_EXISTE'], 'ya estaba borrado', 'ya estaban borrados')}."
+                  + (f" De {mudos} no se sabe si {'existe' if mudos == 1 else 'existen'}: el DNS no contestó." if mudos else ""))
     por_caducar = sum(len(g["hosts"]) for g in grupos if g["tipo"] == "pronto")
-    frases.append(f"{total['OK'] + total['MIGRADO'] + por_caducar} funcionan hoy con normalidad"
-                  + (f" ({total['MIGRADO']} de ellos ya redirigen al dominio nuevo)." if total["MIGRADO"] else "."))
+    frases.append(f"{_cuenta(total['OK'] + total['MIGRADO'] + por_caducar, 'funciona', 'funcionan')} hoy con normalidad"
+                  + (f" ({_cuenta(total['MIGRADO'], 'de ellos ya redirige', 'de ellos ya redirigen')} al dominio nuevo)."
+                     if total["MIGRADO"] else "."))
     if total["BORRAR"]:
         seguros = sum(1 for f in filas if f["codigo"] == "BORRAR" and f["certeza"].startswith("Seguro"))
-        frases.append(f"Quedan {total['BORRAR']} nombres muertos por borrar: {seguros} seguro(s) y "
-                      f"{total['BORRAR'] - seguros} probable(s), que conviene confirmar antes con el equipo.")
+        frases.append(f"{'Queda' if total['BORRAR'] == 1 else 'Quedan'} {_cuenta(total['BORRAR'], 'nombre muerto', 'nombres muertos')} "
+                      f"por borrar: {_cuenta(seguros, 'seguro', 'seguros')} y "
+                      f"{_cuenta(total['BORRAR'] - seguros, 'probable', 'probables')}, que conviene confirmar antes con el equipo.")
     else:
-        frases.append("No queda ningún nombre muerto por borrar.")
+        frases.append(_nada_que_borrar(filas))
     if grupos or cert_sueltos:
         partes = []
         for g in grupos:
@@ -585,12 +623,14 @@ def resumen(filas: List[Dict]) -> Dict:
                              else f"caduca el {g['caduca']} (en {_dias(g['dias'])})")
                           + f" y lo usan {len(g['hosts'])} nombres")
         if cert_sueltos:
-            partes.append(f"{cert_sueltos} nombre(s) con su propio problema de certificado")
+            partes.append(f"{_cuenta(cert_sueltos, 'nombre', 'nombres')} con su propio problema de certificado")
         frases.append("Certificados: " + "; ".join(partes) + ".")
     if total["ARREGLAR"]:
-        frases.append(f"{total['ARREGLAR']} servicio(s) en uso tienen un fallo que arreglar.")
-    if total["REVISAR"]:
-        frases.append(f"{total['REVISAR']} nombres son dudosos: hay que confirmar con su responsable si se siguen usando.")
+        frases.append(f"{_cuenta(total['ARREGLAR'], 'servicio en uso tiene', 'servicios en uso tienen')} un fallo que arreglar.")
+    dudosos = total["REVISAR"] - mudos
+    if dudosos:
+        frases.append(f"{_cuenta(dudosos, 'nombre es dudoso', 'nombres son dudosos')}: hay que confirmar con su responsable si se "
+                      f"{'sigue' if dudosos == 1 else 'siguen'} usando.")
     return {"dominios": dominios, "por_dominio": por, "total": total, "grupos_cert": grupos,
             "cert_sueltos": cert_sueltos, "tareas": lista, "urgentes": urgentes, "frases": frases,
             "n_tareas": len(lista), "certificados": cifras_certificados(filas)}
@@ -706,7 +746,7 @@ def html_bloque(filas: List[Dict], titulo: str = "Qué hay que hacer con cada no
 
     sub_cert = ESTADOS["CERT"][4]
     if grupos:
-        sub_cert = (f"{len(grupos)} certificado(s) compartido(s) afectan a "
+        sub_cert = (f"{_cuenta(len(grupos), 'certificado compartido afecta', 'certificados compartidos afectan')} a "
                     f"{sum(len(g['hosts']) for g in grupos)} nombres: una renovación los arregla todos.")
     tiles = [tile("ACCION", n_accion, "Tareas pendientes", "Todo lo que requiere que alguien haga algo, lo más urgente primero.", "#58a6ff")]
     for codigo, (_, etiqueta, _x, color, explica) in ESTADOS.items():
@@ -781,6 +821,18 @@ def _estilos():
     }
 
 
+def _celda(ws, row: int, column: int, value=None):
+    """Escribe una celda. Un certificado o un título ajeno puede traer caracteres que Excel no
+    admite (y dejaban sin libro), o empezar por «=» y pasar por fórmula."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    if isinstance(value, str):
+        value = ILLEGAL_CHARACTERS_RE.sub("", value)
+    c = ws.cell(row=row, column=column, value=value)
+    if isinstance(value, str) and value.startswith("="):
+        c.data_type = "s"
+    return c
+
+
 def _tabla(ws, r0: int, cabeceras: List[str], anchos: List[int], filas: List[list],
            color_estado: Optional[int] = None, color_prioridad: Optional[int] = None,
            codigos: Optional[List[str]] = None) -> int:
@@ -788,12 +840,12 @@ def _tabla(ws, r0: int, cabeceras: List[str], anchos: List[int], filas: List[lis
     from openpyxl.utils import get_column_letter
     e = _estilos()
     for j, h in enumerate(cabeceras, 1):
-        c = ws.cell(row=r0, column=j, value=h)
+        c = _celda(ws, row=r0, column=j, value=h)
         c.font, c.fill, c.alignment = e["cab"], e["cab_fill"], e["wrap"]
     for i, fila in enumerate(filas):
         r = r0 + 1 + i
         for j, v in enumerate(fila, 1):
-            c = ws.cell(row=r, column=j, value=v)
+            c = _celda(ws, row=r, column=j, value=v)
             c.font, c.alignment, c.border = e["txt"], e["wrap"], e["borde"]
         if color_estado is not None and codigos:
             c = ws.cell(row=r, column=color_estado + 1)
@@ -837,53 +889,53 @@ def libro_excel(filas: List[Dict], titulo: str, novedades: Optional[List[list]] 
     ws["A1"] = titulo
     ws["A1"].font = e["titulo"]
     fila = 3
-    ws.cell(row=fila, column=1, value="En pocas palabras").font = e["h2"]
+    _celda(ws, row=fila, column=1, value="En pocas palabras").font = e["h2"]
     for frase in r["frases"]:
         fila += 1
-        c = ws.cell(row=fila, column=1, value="• " + frase)
+        c = _celda(ws, row=fila, column=1, value="• " + frase)
         c.font, c.alignment = e["grande"], e["wrap"]
         ws.merge_cells(start_row=fila, start_column=1, end_row=fila, end_column=len(doms) + 3)
         ws.row_dimensions[fila].height = 18 if len(frase) < 110 else 32
     fila += 2
-    ws.cell(row=fila, column=1, value="Cuántos nombres hay de cada tipo").font = e["h2"]
+    _celda(ws, row=fila, column=1, value="Cuántos nombres hay de cada tipo").font = e["h2"]
     fila += 1
     cab = ["Qué hay que hacer"] + doms + (["Total"] if len(doms) > 1 else []) + ["Qué significa"]
     for j, h in enumerate(cab, 1):
-        c = ws.cell(row=fila, column=j, value=h)
+        c = _celda(ws, row=fila, column=j, value=h)
         c.font, c.fill, c.alignment = e["cab"], e["cab_fill"], e["wrap"]
     for codigo, (_, etiqueta, color, _c, explica) in ESTADOS.items():
         fila += 1
-        c = ws.cell(row=fila, column=1, value=etiqueta)
+        c = _celda(ws, row=fila, column=1, value=etiqueta)
         c.font, c.fill = e["negrita"], e["fill"](color)
         valores = [r["por_dominio"][d][codigo] for d in doms] + ([r["total"][codigo]] if len(doms) > 1 else [])
         for j, v in enumerate(valores, 2):
-            c = ws.cell(row=fila, column=j, value=v)
+            c = _celda(ws, row=fila, column=j, value=v)
             c.font, c.alignment = e["num"], e["centro"]
-        c = ws.cell(row=fila, column=len(valores) + 2, value=explica)
+        c = _celda(ws, row=fila, column=len(valores) + 2, value=explica)
         c.font, c.alignment = e["txt"], e["wrap"]
         ws.row_dimensions[fila].height = 30
     fila += 1
-    ws.cell(row=fila, column=1, value="TOTAL de nombres").font = e["negrita"]
+    _celda(ws, row=fila, column=1, value="TOTAL de nombres").font = e["negrita"]
     valores = [sum(r["por_dominio"][d].values()) for d in doms] + ([len(filas)] if len(doms) > 1 else [])
     for j, v in enumerate(valores, 2):
-        c = ws.cell(row=fila, column=j, value=v)
+        c = _celda(ws, row=fila, column=j, value=v)
         c.font, c.alignment = e["num"], e["centro"]
     fila += 2
-    ws.cell(row=fila, column=1, value=f"Lo primero ({len(r['urgentes'])} tareas de prioridad crítica o alta)"
+    _celda(ws, row=fila, column=1, value=f"Lo primero ({_cuenta(len(r['urgentes']), 'tarea', 'tareas')} de prioridad crítica o alta)"
             if r["urgentes"] else "No hay nada urgente").font = e["h2"]
     for t in r["urgentes"][:15]:
         fila += 1
-        c = ws.cell(row=fila, column=1, value=f"{NOMBRE_PRIORIDAD[t['prioridad']]}: {t['que_hacer']}")
+        c = _celda(ws, row=fila, column=1, value=f"{NOMBRE_PRIORIDAD[t['prioridad']]}: {t['que_hacer']}")
         c.font, c.fill, c.alignment = e["negrita"], e["fill"](COLOR_PRIORIDAD[t["prioridad"]]), e["wrap"]
-        c = ws.cell(row=fila, column=2, value=f"{t['host']} — {t['frase']}  →  {t['accion']}")
+        c = _celda(ws, row=fila, column=2, value=f"{t['host']} — {t['frase']}  →  {t['accion']}")
         c.font, c.alignment = e["txt"], e["wrap"]
         ws.merge_cells(start_row=fila, start_column=2, end_row=fila, end_column=len(doms) + 3)
         ws.row_dimensions[fila].height = 44
     if len(r["urgentes"]) > 15:
         fila += 1
-        ws.cell(row=fila, column=1, value=f"… y {len(r['urgentes']) - 15} más en la pestaña «Tareas».").font = e["nota"]
+        _celda(ws, row=fila, column=1, value=f"… y {len(r['urgentes']) - 15} más en la pestaña «Tareas».").font = e["nota"]
     fila += 2
-    ws.cell(row=fila, column=1, value="Cómo usar este Excel").font = e["h2"]
+    _celda(ws, row=fila, column=1, value="Cómo usar este Excel").font = e["h2"]
     for texto in (
         "Este Excel es el mapa de nombres y certificados. Las tareas de todo el escaneo, por equipo, están en TAREAS_SISTEMAS_Y_DESARROLLO.",
         "Pestaña «Tareas»: lo que hay que hacer con los nombres. Solo lo que requiere que alguien haga algo, lo más urgente arriba.",
@@ -894,7 +946,7 @@ def libro_excel(filas: List[Dict], titulo: str, novedades: Optional[List[list]] 
         "La columna «Detalle técnico» es para quien vaya a ejecutar la tarea; el resto se entiende sin ella.",
     ):
         fila += 1
-        c = ws.cell(row=fila, column=1, value="• " + texto)
+        c = _celda(ws, row=fila, column=1, value="• " + texto)
         c.font, c.alignment = e["txt"], e["wrap"]
         ws.merge_cells(start_row=fila, start_column=1, end_row=fila, end_column=len(doms) + 3)
     ws.column_dimensions["A"].width = 34
@@ -905,7 +957,7 @@ def libro_excel(filas: List[Dict], titulo: str, novedades: Optional[List[list]] 
     # ---------- 2. Tareas ----------
     ws = wb.create_sheet("Tareas")
     lista = r["tareas"]
-    r0 = _cabecera_hoja(ws, f"Lista de trabajo ({len(lista)} tareas)",
+    r0 = _cabecera_hoja(ws, f"Lista de trabajo ({_cuenta(len(lista), 'tarea', 'tareas')})",
                         "Solo lo que requiere una acción, ordenado por prioridad. Un certificado compartido por muchos nombres "
                         "aparece UNA vez: renovarlo los arregla todos (los nombres afectados van en «Detalle técnico»). Estado, responsable y "
                         "comentario salen de hallazgos.json en el momento de crear el Excel: lo que se escriba aquí no vuelve allí.", 15)
@@ -966,13 +1018,13 @@ def libro_excel(filas: List[Dict], titulo: str, novedades: Optional[List[list]] 
     sueltos = [f for f in filas if f["cert"]["tipo"] in ("no_cubre", "sin_https") and not f["tercero"]
                and f["codigo"] not in ("NO_EXISTE",)]
     if sueltos:
-        ws.cell(row=siguiente, column=1, value=f"Nombres sin certificado válido para ellos ({len(sueltos)})").font = e["h2"]
+        _celda(ws, row=siguiente, column=1, value=f"Nombres sin certificado válido para ellos ({len(sueltos)})").font = e["h2"]
         for j, h in enumerate(["Qué hacer", "Nombre", "Certificado", "Qué le pasa"], 1):
-            c = ws.cell(row=siguiente + 1, column=j, value=h)
+            c = _celda(ws, row=siguiente + 1, column=j, value=h)
             c.font, c.fill = e["cab"], e["cab_fill"]
         for i, f in enumerate(sueltos):
             for j, v in enumerate([f["que_hacer"], f["host"], f["cert_texto"], f["frase"]], 1):
-                c = ws.cell(row=siguiente + 2 + i, column=j, value=v)
+                c = _celda(ws, row=siguiente + 2 + i, column=j, value=v)
                 c.font, c.alignment = e["txt"], e["wrap"]
 
     # ---------- 6. Ya no existen ----------
@@ -1030,6 +1082,8 @@ def guardar_excel(wb, ruta: str) -> None:
     for ws in wb:
         for fila in ws.iter_rows():
             for c in fila:
+                if c.data_type == "f":      # aquí nadie escribe fórmulas: es texto ajeno que empieza por «=»
+                    c.data_type = "s"
                 if isinstance(c.value, str) and not c.value.isascii():
                     tipo = c.data_type          # al escribir, openpyxl tomaría por fórmula un texto que empiece por «=»
                     c.value = limpio(c.value).replace("•", "-")

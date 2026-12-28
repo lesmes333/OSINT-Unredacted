@@ -150,6 +150,7 @@ def sin_constar(recs: List[Dict]) -> set:
 def _cambios_de(data: Dict, dudosos: set = frozenset()) -> List[Tuple[int, str]]:
     """[(orden, frase)] de lo que un informe dice que ha cambiado desde el anterior.
     `dudosos`: lo que devuelve `sin_constar`, que tiene su propia frase."""
+    from .cambios_amenazas import puertos_abiertos_nuevos
     from .diffing import nombres_nuevos
     dominio, ch = data.get("dominio_analizado", ""), data.get("changes_since_last_scan") or {}
     if ch.get("status") != "ok":
@@ -162,15 +163,25 @@ def _cambios_de(data: Dict, dudosos: set = frozenset()) -> List[Tuple[int, str]]
         if str(c.get("clave") or "").lower() in dudosos:
             continue
         out.append((_SEV_ORDEN.get(sev, 3), f"[{_SEV_TEXTO.get(sev, sev.upper())}] {c.get('titulo', '')}"))
-    for orden, texto, vals in ((2, "nombre(s) nuevos", nombres_nuevos(data)),
-                               (1, "puerto(s) nuevos según Shodan", ch.get("puertos_nuevos") or []),
+    # Los del barrido propio no están entre las amenazas. Lo que ya sale aquí no se repite con lo de Shodan.
+    puertos = puertos_abiertos_nuevos((data.get("discovery") or {}).get("inventario") or {})
+    out += [(_SEV_ORDEN[c["severidad"]], f"[{_SEV_TEXTO[c['severidad']]}] {c['titulo']}") for c in puertos]
+    ya = {c["clave"].partition(":")[2] for c in puertos}
+    for orden, texto, vals in ((2, "nombre(s) nuevo(s)", nombres_nuevos(data)),
+                               (1, "puerto(s) nuevos según Shodan", [p for p in ch.get("puertos_nuevos") or [] if p not in ya]),
                                (2, "CVE nuevos", [c for c in ch.get("cves_nuevos") or [] if c not in dudosos]),
-                               (3, "nombre(s) que ya no aparecen", ch.get("subdominios_eliminados") or [])):
+                               (3, "nombre(s) que ya no aparece(n)", ch.get("subdominios_eliminados") or [])):
         if vals:
             out.append((orden, f"{dominio}: {len(vals)} {texto}: {', '.join(_lista([str(v) for v in vals], 6))}"))
     if (ch.get("amenazas") or {}).get("error"):
         out.append((9, f"{dominio}: los cambios en amenazas no se han podido calcular."))
     return out
+
+
+def reabierta(r: Dict) -> str:
+    """Por qué ha vuelto a la lista desde el último escaneo algo que ya se había cerrado, o ""."""
+    s = r.get("seguimiento") or {}
+    return str(s.get("reabierto_por") or "vuelve a aparecer") if s.get("reabierta", "REABIERTA" in str(s.get("texto") or "")) else ""
 
 
 def portada(recs: List[Dict], informes: Dict[str, Dict], seguimiento: Dict = None) -> Dict:
@@ -197,12 +208,16 @@ def portada(recs: List[Dict], informes: Dict[str, Dict], seguimiento: Dict = Non
               for f, _ in sorted(cambios.items(), key=lambda kv: kv[1])]
     nuevas = [r for r in recs if (r.get("seguimiento") or {}).get("nueva")]
     if nuevas:
-        frases.insert(0, f"{len(nuevas)} acción(es) nuevas en esta lista: "
+        frases.insert(0, f"{len(nuevas)} acción(es) nueva(s) en esta lista: "
                          + ", ".join(_lista([f"{r['n']}. {r['titulo']}" for r in nuevas], 6)))
     vistas = [r for r in recs if (r.get("seguimiento") or {}).get("no_consta_nueva")]
     if vistas:
         frases.insert(bool(nuevas), f"Hoy se ven por primera vez {len(vistas)} acción(es), pero no consta que el problema sea nuevo: "
                                     + ", ".join(_lista([f"{r['n']}. {r['titulo']}" for r in vistas], 8)))
+    vuelven = [r for r in recs if reabierta(r)]
+    if vuelven:
+        frases.insert(0, f"De vuelta en la lista, {len(vuelven)} acción(es): "
+                         + "; ".join(_lista([f"{r['n']}. {r['titulo']} ({_corto(reabierta(r), 160)})" for r in vuelven], 6)))
     if seg.get("resueltas"):
         frases.append(f"{len(seg['resueltas'])} resuelta(s) desde el último escaneo: "
                       + "; ".join(_lista([h["resumen"] for h in seg["resueltas"]], 4)))
@@ -662,8 +677,8 @@ def escribir_carpeta(recs: List[Dict], destino: str, fecha: str, dominios: List[
         "Cada recomendación trae: qué se ha visto, la evidencia del escaneo, por qué importa,",
         "cómo comprobarlo, cómo contenerlo, cómo corregirlo y cuándo se da por cerrado.", "",
         "Los plazos son orientativos y los pone la herramienta según la gravedad:",
-        "  HOY           posible intrusión, credenciales en uso o explotación activa conocida",
-        "  ESTA SEMANA   fallo grave o con exploit público",
+        "  HOY           posible intrusión, credenciales en uso o un fallo crítico que ya se está atacando",
+        "  ESTA SEMANA   fallo grave, con exploit público, o que se está atacando aunque no sea crítico",
         "  ESTE MES      deuda con riesgo acotado",
         "  CUANDO SE PUEDA  orden e inventario", "",
         "El estado de cada hallazgo (abierto, en curso, aceptado, falso positivo, resuelto), su responsable y sus fechas están en",

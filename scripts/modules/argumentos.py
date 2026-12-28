@@ -2,9 +2,10 @@
 import argparse
 import os
 import sys
+import unicodedata
 
 from . import ui
-from .utils import get_logger, is_valid_domain, leer_dominio, ocultar_secretos
+from .utils import get_logger, is_valid_domain, leer_dominio, ocultar_secretos, sin_control
 
 log = get_logger()
 
@@ -14,8 +15,8 @@ CODIGOS_SALIDA = """Códigos de salida:
   1    terminado, pero un dominio, una fase o un informe falló o no acabó a tiempo. Una
        fuente que no contesta no cuenta: sale en el informe como «sin comprobar»
   2    petición incorrecta (falta un fichero, un valor no vale)
-  3    no se ha empezado: sin espacio en disco, sin dependencias, sin red o
-       porque ningún dominio existe
+  3    no se ha empezado: sin espacio en disco, sin permiso para escribir en la carpeta de
+       salida, sin dependencias, sin red o porque ningún dominio existe
   4    no se ha empezado: hay otra ejecución en marcha sobre la misma carpeta
   130  interrumpido con Ctrl+C
 Con --diario: 0 sin novedades, 10 hay novedades, 20 sin novedades pero con algo sin comprobar."""
@@ -29,6 +30,13 @@ def _positivo(texto: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError(f"tiene que ser un número entero mayor que cero, no «{texto}»")
     return n
+
+
+def _ruta(texto: str) -> str:
+    """Una errata en la ruta cambiaría el resultado sin que nadie se entere."""
+    if texto and not os.path.exists(texto):
+        raise argparse.ArgumentTypeError(f"no existe «{texto}»")
+    return texto
 
 
 def _formatos(texto: str) -> str:
@@ -122,13 +130,13 @@ def parse_args(argv=None):
         help="Puertos adicionales a barrer, separados por comas (ej: 7443,9999).",
     )
     p.add_argument(
-        "--zona", default=None, metavar="RUTA",
+        "--zona", default=None, metavar="RUTA", type=_ruta,
         help="Exportación de la zona DNS autoritativa del dominio (Route 53 consola/CLI, "
              "BIND o CSV). Sus registros entran en el inventario y se comprueban uno a uno. "
              "Si no se indica, se busca dns_zones/<dominio>.* (DNS_ZONE_DIR).",
     )
     p.add_argument(
-        "--infra", default=None, metavar="RUTA",
+        "--infra", default=None, metavar="RUTA", type=_ruta,
         help="Fichero de infraestructura conocida (IPs de balanceadores prod/devel…). "
              "Def: infra_conocida.json (INFRA_CONOCIDA_FILE).",
     )
@@ -143,7 +151,7 @@ def parse_args(argv=None):
              "cambios desde el inventario anterior + cruce con la zona). Activado por defecto.",
     )
     p.add_argument(
-        "--higiene-base", metavar="RUTA", default="",
+        "--higiene-base", metavar="RUTA", default="", type=_ruta,
         help="Inventario contra el que comparar en la higiene DNS (JSON *_inventario_activos_*.json "
              "o carpeta de un escaneo). Por defecto, el último de OTRO día.",
     )
@@ -242,11 +250,12 @@ def parse_args(argv=None):
 
     p.add_argument("-o", "--output-dir", default="outputs", help="Carpeta de salida (def: outputs).")
     p.add_argument("-t", "--threads", type=_positivo, default=30, help="Hilos de concurrencia (def: 30).")
-    p.add_argument("--formats", type=_formatos, default="json,csv,md,html", help="Formatos de informe: json,csv,md,html (def: todos).")
+    p.add_argument("--formats", type=_formatos, default="json,csv,md,html", help="Formatos de informe: json,csv,md,html (def: todos). El JSON se escribe siempre: "
+                        "con él se compara la pasada siguiente y se hace el informe único.")
     p.add_argument("--max-fp-urls", type=_positivo, default=25, help="Máx. URLs a analizar en fingerprinting (def: 25).")
 
     g = p.add_mutually_exclusive_group()
-    g.add_argument("-q", "--quiet", action="store_true", help="Salida mínima (solo avisos/errores).")
+    g.add_argument("-q", "--quiet", action="store_true", help="Menos salida: sin el banner ni el detalle de cada consulta.")
     g.add_argument("-v", "--verbose", action="store_true", help="Salida detallada (debug).")
     return p.parse_args(argv)
 
@@ -301,14 +310,22 @@ def decide_phase(flag, interactive, prompt, default=False) -> bool:
     if flag is not None:
         return flag
     if interactive:
-        return input(prompt).strip().lower() in ("s", "y", "si", "yes")
+        for _ in range(3):
+            # Sin tildes, también si llegan sueltas: «sí» contaba como un no.
+            r = "".join(c for c in unicodedata.normalize("NFD", input(prompt)) if not unicodedata.combining(c))
+            r = r.strip().lower()
+            if not r:
+                break
+            if r in ("s", "y", "si", "yes", "n", "no"):
+                return r[0] != "n"
+            print("   ⚠️  Contesta s o n.")
     return default
 
 
 def _limpio(e) -> str:
     """Texto ajeno (excepciones, respuestas) apto para la consola: sin claves y sin
     que un corchete se interprete como formato y tumbe la línea."""
-    t = ocultar_secretos(e)[:300]
+    t = sin_control(ocultar_secretos(e))[:300]
     if ui.enabled():
         from rich.markup import escape
         t = escape(t)

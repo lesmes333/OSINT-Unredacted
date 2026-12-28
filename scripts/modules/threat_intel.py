@@ -164,7 +164,10 @@ class ThreatIntel:
                 return nombres, total or len(nombres), f"subdominios: {motivo_de_red(e, 120)}"
             if r.status_code != 200:
                 return nombres, total or len(nombres), f"subdominios: HTTP {r.status_code}"
-            d = r.json()
+            try:
+                d = r.json()
+            except ValueError:
+                return nombres, total or len(nombres), "subdominios: respuesta ilegible"
             nombres += [x["id"] for x in d.get("data") or [] if isinstance(x, dict) and x.get("id")]
             meta = d.get("meta") or {}
             total = max(total, int(meta.get("count") or 0), len(nombres))

@@ -170,6 +170,9 @@ def evaluar_riesgo(activo: Dict) -> Dict:
                        " y sin histórico")
         if nivel == 0:
             return {"nivel": SIN_EVALUAR, "nivel_num": 0, "motivos": list(dict.fromkeys(motivos))}
+    if activo.get("estado_dns") == "sin_respuesta" and nivel == 0:
+        motivos.append("el DNS no contestó: no se sabe si existe")
+        return {"nivel": SIN_EVALUAR, "nivel_num": 0, "motivos": list(dict.fromkeys(motivos))}
 
     return {
         "nivel": _RIESGO_NOMBRE.get(nivel, "BAJO"),

@@ -19,9 +19,12 @@ import socket
 import subprocess
 from typing import Dict, List, Sequence, Tuple
 
+from . import hosting
 from .utils import get_logger, run_parallel
 
 log = get_logger()
+
+_NO_EXISTE = {getattr(socket, n) for n in ("EAI_NONAME", "EAI_NODATA") if hasattr(socket, n)}
 
 
 class ActiveChecker:
@@ -92,6 +95,18 @@ class ActiveChecker:
     # ------------------------------------------------------------
     def check_host(self, host: str, ports: Sequence[int] = (80, 443)) -> Dict:
         host = host.strip()
+        nada = {"host": host, "estado": "", "metodo_deteccion": "", "puertos_abiertos": []}
+        try:
+            ips = [d[4][0] for d in socket.getaddrinfo(host, None)]
+        except (OSError, UnicodeError) as e:
+            # Si no existe no hay a quién preguntar: con miles de nombres muertos, un ping a cada uno eran minutos.
+            if isinstance(e, UnicodeError) or e.errno in _NO_EXISTE:
+                return {**nada, "estado": "NO ACTIVA", "metodo_deteccion": "DNS", "detalle": "El nombre no lleva a ninguna IP"}
+            return {**nada, "detalle": f"El DNS no contestó: no se sabe ({e.strerror or type(e).__name__})"}
+        if any(not hosting.ip_publica(ip) for ip in ips):
+            # Contestaría la red de quien lanza el análisis. Sin estado: los informes lo escriben como
+            # «sin comprobar», no como «no responde».
+            return {**nada, "detalle": "Apunta a una IP privada: no se comprueba"}
         icmp_ok, icmp_msg = self.check_icmp(host)
         if icmp_ok:
             return {
@@ -154,15 +169,18 @@ class ActiveChecker:
     def generar_resumen(self, resultados: List[Dict]) -> Dict:
         total = len(resultados)
         activos = sum(1 for r in resultados if r.get("estado") == "ACTIVA")
+        sin_comprobar = sum(1 for r in resultados if not r.get("estado"))
+        comprobados = total - sin_comprobar
         return {
             "total_hosts": total,
             "activos": activos,
-            "no_activos": total - activos,
+            "no_activos": comprobados - activos,
+            "sin_comprobar": sin_comprobar,
             "detectados_por_icmp": sum(
                 1 for r in resultados if r.get("estado") == "ACTIVA" and r.get("metodo_deteccion") == "ICMP"
             ),
             "detectados_por_tcp": sum(
                 1 for r in resultados if r.get("estado") == "ACTIVA" and r.get("metodo_deteccion") == "TCP"
             ),
-            "porcentaje_actividad": round((activos / total) * 100, 2) if total else 0,
+            "porcentaje_actividad": round((activos / comprobados) * 100, 2) if comprobados else 0,
         }

@@ -110,7 +110,7 @@ class IncibeCert:
     # Comprobación de existencia de una ficha CVE (en paralelo)
     # ------------------------------------------------------------
     def _page_exists(self, cve_id: str) -> Optional[bool]:
-        """True si hay ficha, False si INCIBE dice que no (404) y None si no se pudo saber."""
+        """True si hay ficha, False si INCIBE dice que no la hay y None si no se pudo saber."""
         try:
             r = self.session.get(cve_reference_url(cve_id), timeout=15, allow_redirects=True)
         except Exception:  # noqa: BLE001
@@ -121,7 +121,10 @@ class IncibeCert:
             return None
         # La ficha real nombra el CVE en su contenido. La URL no sirve de prueba:
         # siempre lo lleva, porque es lo que se ha pedido.
-        return cve_id.upper() in r.text.upper()
+        if cve_id.upper() in r.text.upper():
+            return True
+        # Cualquier otra página (mantenimiento, un reto) no dice nada de la ficha.
+        return False if re.search(r"no\s+se\s+han?\s+encontrado|no\s+encontrad[ao]|no\s+existe", r.text, re.I) else None
 
     # ------------------------------------------------------------
     # Enriquecer una lista de CVEs con datos/links de INCIBE-CERT

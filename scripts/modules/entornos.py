@@ -3,6 +3,7 @@ import re
 from typing import Dict, List, Tuple
 
 from . import ajustes_locales
+from .dominios_parecidos import separar
 
 
 # ============================================================
@@ -200,6 +201,18 @@ _ENV_PEGADAS = ("dev", "devel", "develop", "test", "testing", "staging",
 # Palabras corrientes que contienen una marca y no hablan de ningún entorno.
 _NO_SON_PRUEBAS = ("testimon", "testament", "testigo", "contest", "latest", "protest", "attest", "detest", "greatest",
                    "fastest", "democra", "demogra", "demolic", "demostra", "producto", "product", "reprod")
+_RE_NO_SON_PRUEBAS = re.compile("^(?:" + "|".join(sorted(_NO_SON_PRUEBAS, key=len, reverse=True)) + ")+")
+
+
+_SEGUNDO_NIVEL = {"com", "org", "net", "edu", "gob", "gov", "gub", "go", "nom", "co", "ac", "or", "ne", "mil", "web"}
+
+
+def _lleva_marca(etiqueta: str, marca: str) -> bool:
+    """¿Lleva la marca pegada? Como sufijo vale cualquiera (apidev, k8stest); como prefijo solo las
+    de 4+ letras, porque «dev» delante cazaría `device` y «qa» o «stg», casi cualquier cosa.
+    De una palabra corriente solo cuenta lo que le sigue: productstest sí, contest no."""
+    resto = _RE_NO_SON_PRUEBAS.sub("", etiqueta)
+    return resto.endswith(marca) or (len(marca) >= 4 and resto == etiqueta and etiqueta.startswith(marca))
 
 
 def classify_environment(host: str, domain: str) -> Dict:
@@ -210,7 +223,12 @@ def classify_environment(host: str, domain: str) -> Dict:
     `supuesto`. Un nombre de red interna sin más marcas se queda en "": sin determinar.
     """
     # El dominio raíz no tiene etiqueta propia: `mi-demo.com` o `ejemplo.dev` no son
-    # entornos de pruebas porque su nombre o su terminación lo parezcan.
+    # entornos de pruebas porque su nombre o su terminación lo parezcan. Si se analiza
+    # un subdominio (staging.ejemplo.com), lo que va delante del raíz sí cuenta.
+    raiz = ".".join(separar(domain)).lstrip(".")
+    # `separar` no conoce todas las terminaciones: de demo.com.uy saca «com.uy», que no es de nadie.
+    if raiz.split(".")[0] not in _SEGUNDO_NIVEL:
+        domain = raiz
     sub = "" if host == domain else host[: -(len(domain) + 1)] if host.endswith("." + domain) else host
     low = sub.lower()
     # Trocear en etiquetas y, dentro de cada etiqueta, en palabras alfanuméricas
@@ -222,13 +240,7 @@ def classify_environment(host: str, domain: str) -> Dict:
     for nombre_entorno, marcas in ENV_PATTERNS:
         for marca in marcas:
             exacta = marca in labels or marca in labels_base
-            # Como sufijo vale cualquier marca pegable (apidev, k8stest); como
-            # prefijo solo las de 4+ letras, porque "dev" delante cazaría
-            # `device` y "qa"/"stg" delante casi cualquier cosa.
-            pegada = marca in _ENV_PEGADAS and any(
-                l != marca and not l.startswith(_NO_SON_PRUEBAS)
-                and (l.endswith(marca) or (len(marca) >= 4 and l.startswith(marca)))
-                for l in labels_base)
+            pegada = marca in _ENV_PEGADAS and any(_lleva_marca(l, marca) for l in labels_base)
             if exacta or pegada:
                 detected, entorno = marca, nombre_entorno
                 break

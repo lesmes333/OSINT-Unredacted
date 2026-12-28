@@ -556,6 +556,11 @@ def _origen_comprobado(o: Dict, informes: Dict[str, Dict], codigo: Dict, hallazg
             if mal:
                 return None, f"sigue sin responder bien: {', '.join(_lista(mal, 3))}"
             return not falta, falta or "los servicios vuelven a responder o se han dado de baja"
+        if hallazgo.get("tipo") == "panel_expuesto":
+            # Que el nombre lleve hoy a otra IP (un balanceador las rota) no quita el panel.
+            siguen = _siguen(o, disc, lambda a: any(str(m).startswith("panel ") for m in (a.get("riesgo") or {}).get("motivos") or []))
+            if siguen:
+                return None, f"el panel sigue accesible en {', '.join(_lista(siguen, 3))}"
         return not falta, falta or "los servicios ya no lo muestran"
     if fuente == "higiene":
         ok = estado.comprobado(disc.get("higiene_dns")) and estado.comprobado(disc.get("inventario"))
@@ -783,13 +788,18 @@ def _de_certificados(disc: Dict, dominio: str, hoy: str) -> List[Dict]:
             a = activos.get(h) or {}
             donde[h] = {"ip": (a.get("ips") or [""])[0], "cubre": (a.get("tls") or {}).get("cubre_nombre") is not False,
                         "vivo": a.get("estado_web") != "sin_backend"}
+        # Recién caducado corre la misma prisa que la víspera; pasada una semana manda el plazo de
+        # la guía, para que lo que lleva meses así no tape lo de hoy.
+        cuando_caduco = re.search(r"\d{4}-\d{2}-\d{2}", clave)
+        hace = _dias_entre(cuando_caduco.group(), hoy) if cuando_caduco else None
+        vivo = any(d["vivo"] for d in donde.values())
         # Instalar el renovado solo sirve a los nombres que ese certificado cubre.
         r = _rec("cert_caducado", f"cert:{clave}", "",
                  [_pista(cn) if propio and any(d["cubre"] for d in donde.values()) else ""], dominio,
-                 plazo=None if any(d["vivo"] for d in donde.values()) else "ESTE MES",
+                 plazo="ESTE MES" if not vivo else "HOY" if hace is not None and hace <= ca.TRAMOS_CERT[0][0] else None,
                  origen={"fuente": "tls", "dominio": dominio, "hosts": sorted(hosts)}, elementos=hosts)
         r["hosts"], r["certificado"] = hosts, donde
-        r["plantilla"] = (f"El certificado «{cn}» caducó el {cuando} y lo siguen sirviendo {{n}} nombre(s)." if propio
+        r["plantilla"] = (f"El certificado «{cn}» caducó el {cuando} y sigue instalado en {{n}} nombre(s)." if propio
                           else f"{{n}} nombre(s) de {dominio} con certificado {cuando.lower()}.")
         _recomponer(r)
         recs.append(r)
@@ -804,7 +814,7 @@ def _de_certificados(disc: Dict, dominio: str, hoy: str) -> List[Dict]:
                   f"Está en {len(c['ips'])} IP(s) de {dominio}: {', '.join(_lista(c['ips'], 8))}", _pista(c["cn"])],
                  dominio, plazo=plazo, origen={"fuente": "tls", "dominio": dominio, "hosts": hosts}, elementos=[f"{tramo} días"])
         r["hosts"] = hosts
-        r["plantilla"] = f"El certificado «{c['cn']}» caduca en {c['dias']} día(s) ({c['caduca_el']}); lo sirven {{n}} nombre(s)."
+        r["plantilla"] = f"El certificado «{c['cn']}» caduca en {c['dias']} día(s) ({c['caduca_el']}); está en {{n}} nombre(s)."
         _recomponer(r)
         recs.append(r)
     if cadena:
@@ -983,6 +993,42 @@ def _panel(clave: str, donde: str, filas: List[Tuple[str, List[str], bool]], fue
     r["plantilla"] = f"{filas[0][1][0]} ({donde}, {{n}} nombre(s))."
     _recomponer(r)
     return r
+
+
+def con_su_clave(recs: List[Dict], est: Dict) -> List[Dict]:
+    """Los paneles de hoy, con la clave que ya tenían en el seguimiento (`est`).
+
+    La clave lleva la IP, y detrás de un balanceador la IP cambia cada día: el mismo panel salía
+    resuelto y nuevo a diario, y nunca vencía. Si su clave no está abierta y sí lo está la de otra
+    ficha del mismo tipo que comparte nombre, es esa. No se cambia la forma de la clave: lo ya
+    guardado, aceptado o asignado se perdería."""
+    from . import hallazgos as hz
+    paneles = [r for r in recs if r["clave"].startswith("panel:")]
+    if not paneles:
+        return recs
+    est = copy.deepcopy(est)
+    hz.sanear(est)
+    abiertas = {c: h for c, h in est["hallazgos"].items() if c.startswith("panel:") and h["estado"] != hz.RESUELTO}
+    grupos: Dict[str, List[Dict]] = {}
+    for r in paneles:
+        suyas = [c for c, h in abiertas.items() if h.get("tipo") == r["tipo"] and set(h.get("hosts") or []) & set(r["hosts"])]
+        clave = r["clave"] if r["clave"] in suyas or not suyas else min(suyas, key=lambda c: (str(abiertas[c].get("alta") or ""), c))
+        grupos.setdefault(clave, []).append(r)
+    cambiadas = {id(r): c for c, rs in grupos.items() for r in rs if r["clave"] != c}
+    if not cambiadas:
+        return recs
+    out = []
+    for r in recs:
+        clave = cambiadas.get(id(r), r["clave"])
+        juntas = grupos.get(clave) or [r]
+        r = copy.deepcopy(r)
+        if len(juntas) > 1:         # el resumen dice todas las direcciones de hoy, no solo las de la primera
+            ips = " ".join(sorted({ip for x in juntas for ip in x["clave"].partition(":")[2].split()}))
+            for p in (r, *(r.get("partes") or [])):
+                p["plantilla"] = p["plantilla"].replace(f"({r['clave'].partition(':')[2]}, ", f"({ips}, ")
+        r["clave"] = clave
+        out.append(r)
+    return fusionar([out])
 
 
 # Fichas que explican por qué un activo tiene riesgo alto o crítico.
@@ -1312,7 +1358,7 @@ def _de_software(threat: Dict, disc: Dict, dominio: str, codigo: Dict = None) ->
                  marcas=[f"{i} se está explotando" for i in kev] + [f"{i} tiene exploit público" for i in exp]
                  + [f"{c['id']} (si la versión es la afectada) se está explotando" for c in posibles if c.get("explotada_activamente")]
                  + [f"afecta a {h}" for h in hosts])
-        if fijado:
+        if r["equipo"] == r["apoyo"]:
             r["apoyo"] = "Sistemas"
         r["hosts"] = list(hosts)
         # Los nombres comparten máquina: se actualiza una vez por IP, no por nombre.

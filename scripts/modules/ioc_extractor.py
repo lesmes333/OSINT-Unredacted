@@ -156,6 +156,12 @@ _RE_PAR_CORREO = re.compile(
 _RE_PAR_FLOJO = re.compile(
     r"(?P<quien>" + _CORREO + r")(?P<sep>[\"']?(?:\s*,\s*|\s+[/\-–—]\s+|\s*(?:=>|->|→|=)\s*|\s+)[\"'(]?)(?!" + _CORREO + r")"
     r"(?P<clave>[^\s,\"'\ue000\ue001]{6,256})")
+# «https://panel.ejemplo.com/login ana.perez Verano2026» (o con « | » en medio): el mismo registro de
+# infostealer separado por espacios. Una frase normal tiene esa forma, así que solo se tapa.
+_RE_ULP_ESPACIOS = re.compile(
+    r"(?<![@\w.\-/])(?P<url>(?:android://[^\s:/]{1,256}|(?:https?://)?(?:(?:[A-Za-z0-9_\-]{1,63}\.){1,8}[A-Za-z]{2,24}|(?:\d{1,3}\.){3}\d{1,3}))"
+    r"(?::\d{2,5})?/[^\s;|<>\ue000\ue001]{0,512})(?P<s1>\s+(?:\|\s+)?)(?P<quien>[^\s:;|/<>\ue000\ue001]{2,64})(?P<s2>\s+(?:\|\s+)?)"
+    r"(?P<clave>[^\s\ue000\ue001]{6,256})", re.I)
 # usuario:clave@servidor sin «https://» delante (órdenes y cadenas de conexión). Con otro campo
 # detrás es «usuario:correo:clave», y ahí lo del medio es un correo. El usuario puede ser un correo.
 _RE_CLAVE_EN_HOST = re.compile(
@@ -318,6 +324,11 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
             seguro = False
         return resto + m.group("sep") + _marca(seguro) if tapar else m.group(0)
 
+    def _ulp_espacios(m):
+        if m.group("quien").lower() in _ETIQUETAS_IOC or not _clave_suelta(m.group("clave"))[0]:
+            return m.group(0)                       # «… version Chrome2026», «… muestra ab12…»
+        return m.group("url") + m.group("s1") + m.group("quien") + m.group("s2") + _M2
+
     def _etiqueta(m):
         clave = m.group("clave")
         if _es_marcador(clave):
@@ -333,6 +344,7 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
     texto = _RE_ULP.sub(_ulp, texto)
     texto = _RE_PAR_CORREO.sub(_correo, texto)
     texto = _RE_PAR_FLOJO.sub(_flojo, texto)
+    texto = _RE_ULP_ESPACIOS.sub(_ulp_espacios, texto)
     texto = _RE_ETIQUETADA.sub(_etiqueta, texto)
     texto = _RE_ETIQUETA_SUELTA.sub(_flojo, texto)
     texto = _RE_SECRETO.sub(_secreto, texto)

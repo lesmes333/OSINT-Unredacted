@@ -36,7 +36,7 @@ Los datos de las imágenes son inventados.
 
 ## Ponlo en marcha
 
-En macOS o Linux, con git y Python 3.11.5 o superior:
+En macOS o Linux, con git y Python 3.11.5 o superior (en Debian y Ubuntu, también el paquete `python3-venv`):
 
 ```bash
 git clone https://github.com/lesmes333/OSINT-Unredacted.git

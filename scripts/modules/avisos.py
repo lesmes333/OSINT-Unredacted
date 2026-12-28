@@ -104,6 +104,10 @@ def _huellas(c: Dict, dominio: str) -> List[str]:
     ambito = "" if clave.startswith(("vigilancia", "ip_atacante:", "incidente:")) else dominio
     if c.get("cerrado_el"):             # un puerto que se cerró y se ha vuelto a abrir es otro hecho
         ambito += f"|cerrado el {c['cerrado_el']}"
+    if clave == "servicios_caidos":     # y una segunda caída: cuenta el último día en que funcionaba
+        ambito += f"|bien el {c.get('base', '')}"
+    if clave.startswith("cert:"):       # y pasar de «caduca en 21 días» a «caduca en 7»
+        ambito += f"|{c.get('plazo', '')}"
     partes = [_sin_valor_anterior(e) for e in c.get("evidencia") or []]
     titulo = str(c.get("titulo") or "")
     if not partes or "→" in titulo:

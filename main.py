@@ -17,7 +17,6 @@ Modos de uso:
 Ejecuta `python main.py -h` para ver todas las opciones.
 """
 
-import contextlib
 import glob
 import json
 import os
@@ -43,6 +42,7 @@ from scripts.modules.fase_vigilancia import (  # noqa: F401 (también se usan de
     _VigilanciaEnMarcha, _lista_vigilancia, _pintar_vigilancia, _registrar_vigilancia, _sin_tiempo,
     run_solo_vigilancia,
 )
+from scripts.modules.salud import CERROJO, turno as _turno
 log = get_logger()
 
 
@@ -677,6 +677,7 @@ def _higiene_dns(rec: dict, args, lote: Lote, ctx: dict) -> None:
     except Exception as e:  # noqa: BLE001
         if dr["higiene_dns"].get("status") == "skipped":
             dr["higiene_dns"] = _sin_datos(_motivo(e))
+        rec["problemas"].append(f"higiene DNS: {_motivo(e)}")
         ui.warn(f"Higiene DNS: {_limpio(e)}")
         return
     # Excel del dominio en lenguaje llano: qué hacer con cada nombre.
@@ -1129,6 +1130,9 @@ def informar(rec: dict, args, lote: Lote, vigilancia: dict = None) -> None:
     # --- FASE 3: informes ---
     ui.phase("FASE 3", "GENERACIÓN DE INFORMES", f"Formatos: {args.formats} → {scan_dir}/")
     formats = {f.strip().lower() for f in args.formats.split(",") if f.strip()}
+    if "json" not in formats:
+        formats.add("json")
+        ui.info("Se escribe también el JSON: hace falta para comparar con la próxima pasada y para el informe único.")
     reporter = ReportGenerator(scan_dir, domain, timestamp=rec["stamp"])
     escritores = {
         "json": lambda: reporter.to_json(datos),
@@ -1506,30 +1510,13 @@ def run_telegram_setup() -> int:
 SALIDA_ERROR, SALIDA_USO, SALIDA_PREVIA, SALIDA_OCUPADO = 1, 2, 3, 4
 
 
-@contextlib.contextmanager
-def _turno(output_dir: str):
-    """True si esta es la única ejecución sobre la carpeta de salidas.
-
-    Dos a la vez (la diaria de cron y un escaneo completo) se pisan ficheros, comparten
-    la sesión de Telegram y gastan la misma cuota. El cerrojo lo suelta el sistema al
-    morir el proceso, así que no deja un fichero que haya que borrar a mano.
-    """
-    try:
-        import fcntl
-    except ImportError:      # Windows: sin cerrojo
-        yield True
-        return
-    os.makedirs(output_dir, exist_ok=True)
-    with open(os.path.join(output_dir, ".escaneo.lock"), "a+", encoding="utf-8") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
-        yield True
-
-
 def _con_turno(args, fn) -> int:
+    try:
+        os.makedirs(args.output_dir, exist_ok=True)
+        open(os.path.join(args.output_dir, CERROJO), "a", encoding="utf-8").close()
+    except OSError as e:
+        ui.error(f"No se puede escribir en {_limpio(args.output_dir)}: {_limpio(e.strerror or e)}")
+        return SALIDA_PREVIA
     with _turno(args.output_dir) as libre:
         if not libre:
             ui.error(f"Ya hay otra ejecución en marcha sobre {args.output_dir}/. No se empieza: se pisarían los "
@@ -1565,6 +1552,8 @@ def _cerrar_permisos(output_dir: str) -> None:
                     continue
         os.chmod(output_dir, 0o700)
         ui.info(f"Permisos de {output_dir}/ cerrados a otros usuarios ({n} elementos): llevan datos personales.")
+    except FileNotFoundError:        # primera ejecución: se crea después
+        return
     except (OSError, AttributeError) as e:
         ui.warn(f"Permisos de {output_dir}/: {_limpio(e)}")
 
@@ -1664,6 +1653,10 @@ def main(argv=None):
             domains, old_key=os.getenv("SHODAN_API_KEY", ""), new_key=os.getenv("SHODAN_COMPARE_KEY", ""),
             budget=args.shodan_budget, out_dir=args.output_dir,
         )
+    if args.reanudar and os.path.isdir(args.reanudar):
+        # Los informes van donde estaba el escaneo a medias, no a la carpeta por defecto. Se decide
+        # aquí para que el cerrojo sea el de esa carpeta.
+        args.output_dir = os.path.dirname(os.path.abspath(args.reanudar))
     return _con_turno(args, run_escaneo)
 
 
@@ -1690,8 +1683,6 @@ def run_escaneo(args) -> int:
         except ValueError as e:
             ui.error(f"--reanudar: {_limpio(e)}")
             return SALIDA_USO
-        # Los informes van donde estaba el escaneo a medias, no a la carpeta por defecto.
-        args.output_dir = os.path.dirname(os.path.abspath(reanudado["scan_dir"]))
         domains = [reanudado["domain"]]
         do_fp, do_dw, do_sr = (reanudado["pedidas"][k] for k in ("fp", "dw", "sr"))
     else:
@@ -1703,10 +1694,10 @@ def run_escaneo(args) -> int:
         interactive = sys.stdin.isatty() and not args.yes and not args.all
         # Con --all, un --no-… expreso manda: quien lo escribe quiere todo menos eso.
         do_fp = args.fingerprint is not False if args.all else decide_phase(
-            args.fingerprint, interactive, "   ¿Fingerprinting + CVEs + INCIBE-CERT? (s/n): ", default=True
+            args.fingerprint, interactive, "   ¿Fingerprinting + CVEs + INCIBE-CERT? (S/n): ", default=True
         )
         do_dw = args.darkweb is not False if args.all else decide_phase(
-            args.darkweb, interactive, "   ¿Búsqueda en dark web? (s/n): ", default=False
+            args.darkweb, interactive, "   ¿Búsqueda en dark web? (s/N): ", default=False
         )
         # SOCRadar solo si hay credenciales configuradas (si no, ni se ofrece).
         sr_configured = bool(os.getenv("SOCRADAR_API_KEY") and os.getenv("SOCRADAR_COMPANY_ID"))
@@ -1714,7 +1705,7 @@ def run_escaneo(args) -> int:
         if sr_configured:
             do_sr = args.socradar is not False if args.all else decide_phase(
                 args.socradar, interactive,
-                "   ¿Inteligencia SOCRadar (ASM/dark web, gratis)? (s/n): ", default=False
+                "   ¿Inteligencia SOCRadar (ASM/dark web, gratis)? (s/N): ", default=False
             )
         elif args.socradar:
             ui.warn("SOCRadar solicitado pero falta SOCRADAR_API_KEY / SOCRADAR_COMPANY_ID en .env.")
@@ -1931,7 +1922,9 @@ def _cerrar_lote(args, lote: Lote, registros: list) -> None:
     if args.inventario:
         for fecha in fechas:
             with tiempos.fase("inventario unificado"):
-                lote.fallos += [f"{s} del {fecha}" for s in _regenerar_unificado(args.output_dir, fecha)]
+                # Sin higiene ese día (--no-higiene) no hay resumen DNS que hacer: no es un fallo.
+                dns = bool(glob.glob(os.path.join(glob.escape(args.output_dir), f"*_{fecha}_*", "*_higiene_dns_*.json")))
+                lote.fallos += [f"{s} del {fecha}" for s in _regenerar_unificado(args.output_dir, fecha, dns)]
 
     try:
         from scripts.modules import salud
@@ -1982,7 +1975,7 @@ def _limpio_largo(texto: str) -> str:
     return "\n".join(_limpio(l) for l in str(texto).splitlines())
 
 
-def _regenerar_unificado(output_dir: str, fecha: str) -> list:
+def _regenerar_unificado(output_dir: str, fecha: str, con_dns: bool = True) -> list:
     """Lanza scripts/inventario_unificado.py y scripts/resumen_dns.py para ese día.
 
     Los dos leen las carpetas del día y se quedan con la pasada más reciente de
@@ -1995,8 +1988,9 @@ def _regenerar_unificado(output_dir: str, fecha: str) -> list:
     raiz = os.path.dirname(os.path.abspath(__file__))
     fallos: list = []
     if os.path.abspath(output_dir) != os.path.join(raiz, "outputs"):
+        ui.info("El inventario unificado del día solo se hace en outputs/: con otra carpeta (-o) no se genera.")
         return fallos
-    for script in ("inventario_unificado.py", "resumen_dns.py"):
+    for script in ("inventario_unificado.py", "resumen_dns.py")[:2 if con_dns else 1]:
         try:
             r = subprocess.run([sys.executable, os.path.join(raiz, "scripts", script), "--fecha", fecha],
                                cwd=raiz, capture_output=True, text=True, timeout=600)

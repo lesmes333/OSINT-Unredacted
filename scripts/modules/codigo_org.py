@@ -69,7 +69,7 @@ REPOS_NAME = ".codigo_org_repos.json"        # lo leído de cada repositorio, co
 HISTORIAL_NAME = ".codigo_historial.json"
 MAX_FICHERO = 1_500_000
 # Sube cuando cambia lo que se extrae: obliga a releer los repositorios sin cambios.
-VERSION_ANALISIS = 4
+VERSION_ANALISIS = 5
 MAX_DIAS = 7                                 # a partir de aquí la lectura se avisa como antigua
 _CANDADO = threading.RLock()
 
@@ -95,6 +95,13 @@ _RE_IMAGEN = re.compile(
     r"""([a-z0-9][a-z0-9._/-]*?):(v?\d[\w.-]*)""", re.I | re.M)
 _RE_FQDN = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b", re.I)
 
+# Cómo se llama un secreto: con «_» delante (DB_PASSWORD, AWS_SECRET_ACCESS_KEY) o como palabra
+# de un nombre junto (dbPassword, clientSecret). «pass» a secas, solo tras un guion: si no,
+# casaría con «bypass». El «Secret» de Helm (existingSecret, tlsSecret) es el nombre de un objeto.
+_NOMBRE = (r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))(?<!existing)(?<![Pp]ull)(?<!tls)"
+           r"(?i:password|passwd|pwd|(?<=[_-])pass|secret|secret_?key|(?:secret_?)?access_?key|api_?key|auth_?token|"
+           r"access_?token|client_?secret|private_key)")
+
 # (tipo, expresión). El grupo capturado, si lo hay, es el valor: se usa solo para
 # descartar marcadores de ejemplo y se tira.
 _SECRETOS = [
@@ -108,18 +115,24 @@ _SECRETOS = [
     ("cuenta de servicio (JSON)", re.compile(r'"private_key_id"\s*:\s*"([0-9a-f]{20,})"')),
     ("URL con credenciales", re.compile(r"\b[a-z][a-z0-9+.-]{2,12}://[^\s:/@'\"]{2,}:([^\s:/@'\"${}<>]{6,})@[\w.-]+")),
     ("contraseña o secreto en claro", re.compile(
-        # Con «_» delante también: DB_PASSWORD, MYSQL_ROOT_PASSWORD…
-        r"""(?i)(?<![a-z0-9])(?:password|passwd|pwd|secret|secret_key|api_?key|apikey|auth_?token|access_?token|"""
-        r"""client_secret|private_key)\b["']?\s*[:=]\s*["']([^"'\s]{8,})["']""")),
+        _NOMBRE + r"""\b["']?\s*[:=]\s*["']([^"'\s]{8,})["']""")),
+    # PHP: define('DB_PASSWORD', '…'). La coma solo vale ahí: en f(password, 'usuario1') no asigna nada.
+    ("contraseña o secreto en claro", re.compile(
+        r"""\b(?i:define)\(\s*["'][\w.-]*?""" + _NOMBRE + r"""["']\s*,\s*["']([^"'\s]{8,})["']""")),
 ]
 # Lo mismo sin comillas, que es como se escribe en un .env, un compose o un .properties. Solo en
-# esos ficheros: en código, lo que va sin comillas es el nombre de una variable.
+# esos ficheros: en código, lo que va sin comillas es el nombre de una variable. «#», «,» y «;» son
+# parte del valor si no van los primeros; la «/» solo en una clave en base64 (si no, es una ruta).
 _SECRETO_SIN_COMILLAS = ("contraseña o secreto en claro", re.compile(
-    r"""(?im)^[ \t]*(?:-[ \t]+)?(?:export[ \t]+|env[ \t]+)?[\w.-]*(?<![a-z0-9])(?:password|passwd|pwd|secret|secret_key|api_?key|"""
-    r"""apikey|auth_?token|access_?token|client_secret)[ \t]*[:=][ \t]*([^\s"'#,;(\[/]{8,})[ \t]*(?:#.*)?$"""))
+    r"""(?m)^[ \t]*(?:-[ \t]+)?(?i:export[ \t]+|env[ \t]+)?[\w.-]*""" + _NOMBRE + r"""[ \t]*[:=][ \t]*"""
+    r"""((?=[a-z0-9+/]*[A-Z])[A-Za-z0-9+][A-Za-z0-9+/]{31,}={0,2}|[^\s"'#,;(\[/`][^\s"'(\[/]{7,})[ \t]*(?:[ \t]#.*)?\r?$"""))
 _RE_SIN_COMILLAS = re.compile(r"\.(?:ya?ml|env|properties|ini|cfg|conf|sh|toml)$|(?:^|/)\.env[^/]*$|(?:^|/)dockerfile[^/]*$")
 # «credenciales-bd-2» o «var.clave_db1»: el nombre del secreto o de la variable, no su valor.
-_RE_NOMBRE_DE_SECRETO = re.compile(r"^[a-z]+(?:[-_.][a-z0-9]+)+$")
+# Igual «DB_PASSWORD_1» (con «VERANO_2026» no basta: tiene que nombrar algo) y el alias de YAML «*clave_db1».
+_RE_NOMBRE_DE_SECRETO = re.compile(
+    r"^[a-z]+(?:[-_.][a-z0-9]+)+$|"
+    r"^(?=(?:[A-Z0-9]*_){2}|.*(?:PASS|PWD|SECRET|KEY|TOKEN|CLAVE))[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
+_RE_ALIAS_YAML = re.compile(r"^\*[\w.-]+$")
 _RE_RUTA_PRUEBA = re.compile(r"(^|/)(tests?|__tests__|spec|specs|fixtures|mocks?|testdata)/|(^|/)test_[^/]*$|"
                              r"_test\.[a-z]+$|\.spec\.[a-z]+$|\.test\.[a-z]+$|simulator")
 _RE_RUTA_TEXTOS = re.compile(r"(^|/)(l10n|i18n|langs?|locales?|translations?|swagger)(/|[^/]*\.json$)|\.arb$|\.po$|"
@@ -145,10 +158,20 @@ _RE_MARCADOR = re.compile(
     r"<.*>|%\(.*|os\.environ|process\.env|env\(|(?:none|null|true|false|todo)(?![a-z0-9])|dummy|"
     r"placeholder|12345678|abcdefgh)")
 # Valor que se rellena al ejecutar: «${VAR}», «$VAR», «$fila['clave']», «{{ x }}», «{nombre}»,
-# «$(orden)»… o el resumen de una contraseña («$2b$10$…»), que no está en claro. Un «$» o
-# una llave sueltos («Pa$$w0rd…») son caracteres normales de una contraseña.
+# «$(orden)», «@propiedad@» (Maven), «%VARIABLE%» (Windows), «vault:…», «arn:…»; o el resumen de
+# una contraseña («$2b$10$…»), que no está en claro, y una fecha con hora. Un «$» o una llave
+# sueltos («Pa$$w0rd…») son caracteres normales de una contraseña.
 _RE_REFERENCIA = re.compile(
-    r"\$\{|\$\(|\{\{|#\{|<%|\{[A-Za-z_][A-Za-z_.]{2,}\d{0,2}\}|^\$[A-Za-z_]\w*(?:$|->|\[|[.:/])|^\$\w{1,8}\$")
+    r"\$\{|\$\(|\{\{|#\{|<%|\{[A-Za-z_][A-Za-z_.]{2,}\d{0,2}\}|^\$[A-Za-z_]\w*(?:$|->|\[|[.:/])|^\$\w{1,8}\$|"
+    r"^@[\w.-]+@$|^%[\w.()-]+%$|^(?:vault|arn):|^\d{4}-\d\d-\d\dT\d")
+# «forgotPassword: "/api/v1/forgot"»: la dirección de una página, no una contraseña.
+_RE_DIRECCION = re.compile(r"^(?:https?://[^\s@]+|\.{0,2}(?:/(?:[a-z0-9_.-]+|[{:]\w+\}?))+/?)$")
+# La clave de la documentación de AWS («…EXAMPLE») y, en un README, los valores de relleno.
+_RE_CLAVE_DE_MANUAL = re.compile(r"EXAMPLE(?:KEY)?$")
+_RE_RELLENO = re.compile(r"(?i)(.)\1{5}|your|example|sample|placeholder|dummy|fake|token|here$|123456789|abcdefgh")
+# Lo que sigue a «BEGIN PRIVATE KEY» cuando la clave está de verdad: una línea larga de base64.
+_RE_CUERPO_CLAVE = re.compile(
+    r"""(?:[\s>"'#*+|]|\\[nr]|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*\n)*([A-Za-z0-9+/=]{48,})""")
 # «Password» seguido de cifras que no son 123… es una contraseña débil, no un ejemplo.
 _RE_CLAVE_DEBIL = re.compile(r"(?i)^(?:password|passw0rd|secret)(?=.*\d{2})")
 _RE_FICHERO_EJEMPLO = re.compile(r"\.(example|sample|template|dist)$", re.I)
@@ -250,6 +273,12 @@ def _texto_de(crudo: bytes) -> Optional[str]:
     return None if b"\x00" in crudo[:2000] else crudo.decode("utf-8", "replace")
 
 
+def _con_cuerpo(texto: str, pos: int) -> bool:
+    """¿Detrás de «BEGIN PRIVATE KEY» hay una clave, y no «...» o «xxxx»?"""
+    m = _RE_CUERPO_CLAVE.match(texto, pos)
+    return bool(m and len(set(m.group(1))) >= 12)
+
+
 def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str]]:
     """(tipo, línea, gravedad, valor) de cada posible secreto de un texto.
 
@@ -257,9 +286,11 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
     guardarlo ni imprimirlo.
     """
     bajo = ruta.lower()
-    es_ejemplo = bool(re.search(r"\.(example|sample|template|dist)$|(^|/)(examples?|samples?|docs?)/", bajo))
-    if es_ejemplo or bajo.endswith((".md", ".rst", ".txt", "package-lock.json", ".lock", ".sum")):
+    if bajo.endswith(("package-lock.json", ".lock", ".sum")):
         return
+    # En documentación y ejemplos una contraseña suele ser inventada: ahí solo cuentan los
+    # formatos inequívocos (clave privada, AKIA…, ghp_…), con menos gravedad.
+    es_doc = bool(re.search(r"\.(example|sample|template|dist|md|rst|txt)$|(^|/)(examples?|samples?|docs?)/", bajo))
     es_prueba = bool(_RE_RUTA_PRUEBA.search(bajo))
     es_app_movil = bool(_RE_RUTA_APP.search(bajo))
     vistos = set()
@@ -268,11 +299,21 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
         generico = tipo == "contraseña o secreto en claro"
         if generico and (es_prueba or _RE_RUTA_TEXTOS.search(bajo)):
             continue      # traducciones («password»: «Contraseña») y datos de test
+        if es_doc and (generico or tipo == "URL con credenciales"):
+            continue
         for m in rx.finditer(texto):
             valor = m.group(1) if m.groups() else ""
-            if valor and _es_marcador(valor):
+            if valor and (_es_marcador(valor) or _RE_CLAVE_DE_MANUAL.search(valor)):
                 continue
-            if rx is sin_comillas and _RE_NOMBRE_DE_SECRETO.match(valor):
+            if es_doc and (_RE_RELLENO.search(valor) if valor else not _con_cuerpo(texto, m.end())):
+                continue
+            if rx is sin_comillas and (_RE_NOMBRE_DE_SECRETO.match(valor)
+                                       or bajo.endswith((".yml", ".yaml")) and _RE_ALIAS_YAML.match(valor)):
+                continue
+            # tokenSecret: "DB_PASSWORD_1" nombra dónde está la clave, no es la clave.
+            if generico and m.start() and texto[m.start() - 1].isalnum() and _RE_NOMBRE_DE_SECRETO.match(valor):
+                continue
+            if generico and _RE_DIRECCION.match(valor):
                 continue
             # Una contraseña real lleva cifras o símbolos; «Contraseña» o
             # «UserPassword» son texto, no secretos.
@@ -289,7 +330,7 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
                 gravedad = "info"
             elif es_prueba:
                 gravedad = "baja"
-            elif generico:
+            elif generico or es_doc:
                 gravedad = "media"
             else:
                 gravedad = "alta"
@@ -779,7 +820,7 @@ class CodigoOrg:
                                          "completo": True, "hallazgos": previo.get("hallazgos") or [], "error": ""}
                     continue
                 if (previo.get("completo") and not previo.get("error") and previo.get("modo") == modo
-                        and previo.get("pushed_at") and previo["pushed_at"] == meta.get("pushed_at")):
+                        and (modo == "gitleaks" or previo.get("version") == VERSION_ANALISIS) and previo.get("pushed_at") and previo["pushed_at"] == meta.get("pushed_at")):
                     previo["fecha"] = time.strftime("%Y-%m-%d")
                     continue
                 try:
@@ -799,7 +840,7 @@ class CodigoOrg:
                     # Lo hallado antes sigue en el historial aunque esta pasada no lo mire.
                     nuevo["hallazgos"] = _unir_hallazgos(previo.get("hallazgos") or [], nuevo["hallazgos"])
                     guardados[nombre] = {**nuevo, "fecha": time.strftime("%Y-%m-%d"), "modo": modo,
-                                         "pushed_at": meta.get("pushed_at") or "", "error": ""}
+                                         "pushed_at": meta.get("pushed_at") or "", "error": "", "version": VERSION_ANALISIS}
                 escribir_atomico(self.ruta_historial, json.dumps(almacen, ensure_ascii=False))
                 if progreso:
                     progreso(nombre, guardados[nombre])
@@ -852,8 +893,8 @@ class CodigoOrg:
 
     def _historial_api(self, meta: Dict, previo: Dict, max_commits: int, fin: float) -> Dict:
         nombre = meta["name"]
-        # Lo ya mirado no se repite, salvo que ahora se pida llegar más atrás.
-        hasta = previo.get("ultimo", "") if previo.get("modo") == "api" and (
+        # Lo ya mirado no se repite, salvo que ahora se pida llegar más atrás o se busquen más cosas.
+        hasta = previo.get("ultimo", "") if previo.get("modo") == "api" and previo.get("version") == VERSION_ANALISIS and (
             previo.get("completo") or max_commits <= previo.get("max_commits", 0)) else ""
         commits, pagina, alcanzado = [], 1, False
         while len(commits) < max_commits and not alcanzado:

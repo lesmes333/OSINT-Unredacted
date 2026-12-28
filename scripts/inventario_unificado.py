@@ -697,7 +697,9 @@ def _numerador():
 
 def _md(x) -> str:
     """Texto ajeno dentro de una tabla: ni parte la fila ni mete HTML."""
-    return " ".join(str(x).split()).replace("|", "\\|").replace("<", "&lt;").replace("`", "'")
+    # La barra invertida también: escrita delante de un corchete, anularía la nuestra.
+    t = re.sub(r"([\\|\[\]])", r"\\\1", " ".join(str(x).split()))
+    return t.replace("<", "&lt;").replace("`", "'")
 
 
 def escribir_md(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: dict,
@@ -739,8 +741,8 @@ def escribir_md(ruta: str, activos: List[dict], mapa: Dict[str, dict], meta: dic
         for a in lista:
             ip_txt = " ".join(a["ips"]) if a["ips"] else "—"
             ubic = _md(a["region"] or a["rdns"] or a["as_name"][:40] or "—")
-            tcp = fmt_puertos(puertos_activo(a, mapa, "tcp")) or "—"
-            udp = fmt_puertos(puertos_activo(a, mapa, "udp")) or "—"
+            tcp = _md(fmt_puertos(puertos_activo(a, mapa, "tcp"))) or "—"
+            udp = _md(fmt_puertos(puertos_activo(a, mapa, "udp"))) or "—"
             L.append(f"| `{a['fqdn']}` | {a['dominio']} | {ETIQUETA_ENTORNO.get(a['entorno'],'—')} "
                      f"| {a['criticidad']} | {ip_txt} | {ubic} | {tcp} | {udp} |")
 
@@ -1274,7 +1276,7 @@ def escribir_cambios_dns(ejecuciones: Dict[str, Dict[str, dict]], destino: str, 
                  f"nuevos {len(c.get('nuevos', []))} · borrados {len(c.get('borrados', []))} · "
                  f"limpiados {len(c.get('limpiados', []))} · colgados {len([x for x in ac['borrar'] if 'colgante' in x.get('motivo', '')])}")
         L.append(f"  {'':<12} para Sistemas → BORRAR {r['borrar']} · ARREGLAR {r['arreglar']} · REVISAR {r['revisar']} "
-                 f"· migrados {r.get('migrados', 0)} · OK {r['ok']} · inactivos {r['inactivos']}"
+                 f"· migrados {r.get('migrados', 0)} · OK {r['ok']} · inactivos {r['inactivos']} · sin comprobar {r.get('sin_comprobar', 0)}"
                  + (f" · ¡{r['inventariar']} IP propias sin declarar!" if r.get("inventariar") else ""))
     L += ["",
           "Cómo leer esto:",
@@ -1397,6 +1399,10 @@ def escribir_cambios_dns(ejecuciones: Dict[str, Dict[str, dict]], destino: str, 
             L.append("      (bloque JSON listo para pegar al final del higiene_dns_*.txt del dominio)")
         L.append("")
 
+        mudos = ac.get("sin_comprobar", [])
+        if mudos:
+            L += [S3, f"SIN COMPROBAR: el DNS no contestó, no se sabe si existen  ({len(mudos)})", S3,
+                  "  " + ", ".join(x["host"] for x in mudos), ""]
         inact = ac.get("inactivos", [])
         L += [S3, f"6. INACTIVOS — NXDOMAIN, nada que borrar  ({len(inact)})", S3]
         if inact:

@@ -43,7 +43,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
-from scripts.modules import informe_unico, mapa_dns  # noqa: E402
+from scripts.modules import estado, informe_unico, mapa_dns  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402
 OUTPUTS = os.path.join(RAIZ, "outputs")
 
@@ -61,8 +61,19 @@ ESTADO_WEB = {
     "backend_apagado": "backend apagado (el balanceador lo conoce, sin servicio detrás)",
     "solo_http": "solo HTTP, sin HTTPS",
     "sin_web": "resuelve pero sin servicio web",
+    "": "sin comprobar",
     "no_resuelve": "no resuelve (NXDOMAIN)",
 }
+
+
+def estado_web(a: dict) -> str:
+    """El estado web en palabras. Un nombre sin IP solo es NXDOMAIN si el DNS lo dijo."""
+    est = a.get("estado_web", "")
+    if est == "no_resuelve" and a.get("estado_dns") in mapa_dns.SIN_IP:
+        return mapa_dns.SIN_IP[a["estado_dns"]]
+    return ESTADO_WEB.get(est, est)
+
+
 VEREDICTO = {
     "borrar": "BORRAR",
     "arreglar": "ARREGLAR",
@@ -88,7 +99,7 @@ FUENTES_INTERNAS = ("lista_interna", "zona_dns")
 # ============================================================
 def descubrir_ejecuciones(fecha: str) -> Dict[str, str]:
     """Devuelve {dominio: carpeta} con la ejecución MÁS RECIENTE de cada dominio en esa
-    fecha que tenga JSON de higiene DNS (las lanzadas sin --all no lo generan)."""
+    fecha que tenga JSON de higiene DNS (con --no-higiene o --no-inventario no se genera)."""
     patron = re.compile(r"^(?P<dom>.+)_(?P<fecha>\d{2}-\d{2}-\d{4})_(?P<hora>\d{2}h\d{2})$")
     por_dominio: Dict[str, str] = {}
     for nombre in sorted(os.listdir(OUTPUTS)) if os.path.isdir(OUTPUTS) else []:
@@ -116,7 +127,7 @@ def cargar(carpeta: str) -> Tuple[dict, dict, dict]:
     inv = _leer_json(os.path.join(carpeta, "*_inventario_activos_*.json"))
     hig = _leer_json(os.path.join(carpeta, "*_higiene_dns_*.json"))
     rutas_act = [r for r in glob.glob(os.path.join(carpeta, "*_activos_*.json"))
-                 if "inventario" not in os.path.basename(r)]
+                 if "_inventario_activos_" not in os.path.basename(r)]
     act = {}
     if rutas_act:
         with open(sorted(rutas_act)[-1], encoding="utf-8") as fh:
@@ -150,9 +161,11 @@ def cert_txt(a: dict) -> Tuple[str, str]:
 def construir(ejecuciones: Dict[str, str]) -> dict:
     """Devuelve un diccionario con todas las tablas y el resumen por dominio."""
     d = {"activos": [], "certs": [], "cambios": [], "sistemas": [], "fuentes": [], "ips_propias": [],
-         "resumen": {}, "dominios": list(ejecuciones), "mapa": [], "novedades": []}
+         "resumen": {}, "dominios": list(ejecuciones), "mapa": [], "novedades": [], "sin_certs": set()}
     for dom, carpeta in ejecuciones.items():
         inv, hig, act = cargar(carpeta)
+        if ((inv.get("cobertura") or {}).get("tls") or {}).get("estado") == estado.OMITIDO:
+            d["sin_certs"].add(dom)
         # Veredicto en lenguaje llano (las mismas filas que el informe HTML de cada dominio).
         filas_mapa = mapa_dns.construir(inv, hig, dom)
         d["mapa"] += filas_mapa
@@ -173,7 +186,7 @@ def construir(ejecuciones: Dict[str, str]) -> dict:
                 dom, a["host"], "sí" if a.get("resuelve") else "no",
                 " ".join(a.get("ips", []) + a.get("ipv6", [])),
                 a.get("infra_conocida") or a.get("proveedor", ""),
-                ESTADO_WEB.get(a.get("estado_web", ""), a.get("estado_web", "")),
+                estado_web(a),
                 ctxt, cfecha, veredicto, motivo, accion,
                 "no" if a["host"] in no_estaban else "sí", fuentes,
             ])
@@ -194,7 +207,7 @@ def construir(ejecuciones: Dict[str, str]) -> dict:
             d["cambios"].append([
                 dom, "NUEVO", h,
                 ("resuelve a " + " ".join(a.get("ips", []))) if a.get("resuelve") else "no resuelve",
-                ESTADO_WEB.get(a.get("estado_web", ""), ""), ", ".join(a.get("fuentes") or []),
+                estado_web(a), ", ".join(a.get("fuentes") or []),
             ])
         for x in cmp_.get("borrados", []):
             d["cambios"].append([dom, "BORRADO CONFIRMADO", x["host"],
@@ -266,27 +279,33 @@ def preguntas(d: dict) -> List[Tuple[str, Dict[str, int], str]]:
     def n_act(col, val):
         return {x: sum(1 for f in d["activos"] if f[0] == x and f[col] == val) for x in doms}
 
+    def n_sin_ip(textos):
+        return {x: sum(1 for f in d["activos"] if f[0] == x and f[2] == "no" and f[5] in textos) for x in doms}
+
     def n_cmb(tipo):
         return {x: sum(1 for f in d["cambios"] if f[0] == x and f[1] == tipo) for x in doms}
 
     def n_cert(solo_cad=False):
-        return {x: sum(1 for f in d["certs"] if f[0] == x and (not solo_cad or f[4] == "CADUCADO")) for x in doms}
+        return {x: "sin mirar" if x in d["sin_certs"] else sum(1 for f in d["certs"] if f[0] == x and (not solo_cad or f[4] == "CADUCADO")) for x in doms}
 
     def n_cert_accion():
-        return {x: sum(1 for f in d["certs"] if f[0] == x and f[8] in ("CERTIFICADO", "ARREGLAR")) for x in doms}
+        return {x: "sin mirar" if x in d["sin_certs"] else sum(1 for f in d["certs"] if f[0] == x and f[8] in ("CERTIFICADO", "ARREGLAR")) for x in doms}
 
     tareas = Counter(t["dominio"] for t in mapa_dns.tareas(d["mapa"]))
     fechas_ant = " / ".join(sorted({d["resumen"][x]["fecha_anterior"] for x in doms}))
     return [
         ("Nombres (DNS) encontrados hoy", {x: sum(1 for f in d["activos"] if f[0] == x) for x in doms}, "Activos"),
         ("   de los que resuelven (existen en DNS)", n_act(2, "sí"), "Activos, columna Resuelve = sí"),
-        ("   que ya no están en DNS (inactivos)", n_act(2, "no"), "Activos, columna Resuelve = no"),
+        ("   que ya no están en DNS (NXDOMAIN)", n_sin_ip([ESTADO_WEB["no_resuelve"]]), "Activos, columna Estado web"),
+        ("   que siguen en DNS sin llevar a ninguna IP",
+         n_sin_ip([t for e, t in mapa_dns.SIN_IP.items() if e != "sin_respuesta"]), "Activos, columna Estado web"),
+        ("   sin comprobar: el DNS no contestó", n_sin_ip([mapa_dns.SIN_IP["sin_respuesta"]]), "Activos, columna Estado web"),
         (f"Nombres en el escaneo anterior ({fechas_ant})", {x: d["resumen"][x]["anterior"] for x in doms}, "—"),
         ("Nuevos respecto al anterior", n_cmb("NUEVO"), "Cambios, tipo NUEVO"),
         ("Borrados confirmados (resolvían, hoy NXDOMAIN)", n_cmb("BORRADO CONFIRMADO"), "Cambios, tipo BORRADO CONFIRMADO"),
         ("Limpiados por Sistemas (aún en fuentes OSINT, ya NXDOMAIN)", n_cmb("LIMPIADO"), "Cambios, tipo LIMPIADO"),
         ("Ausentes del escaneo pero vivos (NO son borrados)", n_cmb("AUSENTE PERO VIVO"), "Cambios, tipo AUSENTE PERO VIVO"),
-        ("Sin comprobar: el DNS no contestó (NO son borrados)", n_cmb("SIN COMPROBAR"), "Cambios, tipo SIN COMPROBAR"),
+        ("Cambios sin comprobar: el DNS no contestó (NO son borrados)", n_cmb("SIN COMPROBAR"), "Cambios, tipo SIN COMPROBAR"),
         ("Nombres afectados por un problema de certificado o sin HTTPS", n_cert(), "Certificados"),
         ("   de ellos, los que hay que corregir (el resto: por borrar o confirmar)", n_cert_accion(),
          "Certificados, Veredicto = CERTIFICADO o ARREGLAR"),
@@ -386,12 +405,12 @@ def hoja(wb: Workbook, nombre: str, filas: List[list]) -> None:
     ws.row_dimensions[2].height = 15 * (nota.count("\n") + 2)
     r0 = 4
     for j, h in enumerate(cabeceras, 1):
-        c = ws.cell(row=r0, column=j, value=h)
+        c = mapa_dns._celda(ws, row=r0, column=j, value=h)
         c.font, c.fill = H_FONT, H_FILL
         c.alignment = Alignment(wrap_text=True, vertical="center")
     for i, fila in enumerate(filas, r0 + 1):
         for j, v in enumerate(fila, 1):
-            c = ws.cell(row=i, column=j, value=v)
+            c = mapa_dns._celda(ws, row=i, column=j, value=v)
             c.font = B_FONT
             c.alignment = Alignment(vertical="top")
         if color_col is not None:
@@ -479,7 +498,7 @@ def escribir_txt(ruta: str, d: dict, fecha: str) -> None:
     muertos = [f for f in d["mapa"] if f["codigo"] == "BORRAR"]
     L.extend(f"   - {f['host']:<42} {f['frase']}" for f in muertos)
     if not muertos:
-        L.append("   (ninguno)")
+        L.append("   (ninguno propuesto)")
 
     # --- Resumen
     L += _cab("1. RESUMEN EN CIFRAS")
@@ -491,7 +510,8 @@ def escribir_txt(ruta: str, d: dict, fecha: str) -> None:
 
     # --- Para Sistemas (lo primero que se lee)
     n_tareas = len(r["tareas"])
-    L += _cab(f"2. PARA SISTEMAS: {' / '.join(PARA_SISTEMAS)}  ({len(d['sistemas'])} nombres, {n_tareas} tareas)")
+    L += _cab(f"2. PARA SISTEMAS: {' / '.join(PARA_SISTEMAS)}  ({mapa_dns._cuenta(len(d['sistemas']), 'nombre', 'nombres')}, "
+              f"{mapa_dns._cuenta(n_tareas, 'tarea', 'tareas')})")
     L.append("  " + TITULOS["Para Sistemas"][1])
     L.append("")
     for dom in doms:
@@ -507,7 +527,8 @@ def escribir_txt(ruta: str, d: dict, fecha: str) -> None:
 
     # --- Certificados
     corregir = sum(1 for f in d["certs"] if f[8] in ("CERTIFICADO", "ARREGLAR"))
-    L += _cab(f"3. CERTIFICADOS CON PROBLEMA  ({len(d['certs'])} nombres afectados, {corregir} que corregir)")
+    L += _cab(f"3. CERTIFICADOS CON PROBLEMA  ({mapa_dns._cuenta(len(d['certs']), 'nombre afectado', 'nombres afectados')}, "
+              f"{corregir} que corregir)")
     L.append("  " + TITULOS["Certificados"][1])
     L.append("")
     if d["certs"]:
@@ -557,7 +578,7 @@ def escribir_txt(ruta: str, d: dict, fecha: str) -> None:
     L.append("  " + TITULOS["Activos"][1].split("\n")[0])
     for dom in doms:
         filas = [f for f in d["activos"] if f[0] == dom]
-        L += _cab(f"{dom}  ({len(filas)} nombres)", 2)
+        L += _cab(f"{dom}  ({mapa_dns._cuenta(len(filas), 'nombre', 'nombres')})", 2)
         cab = ["Nombre", "Res.", "IP", "Dónde", "Estado web", "Certificado", "Caduca", "Veredicto", "Ant.", "Fuentes"]
         L += _tabla_txt(cab, [[f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[11], f[12]] for f in filas],
                         [40, 4, 22, 24, 34, 26, 10, 24, 4, 0])
@@ -577,7 +598,7 @@ def main() -> int:
     ejecuciones = descubrir_ejecuciones(args.fecha)
     if not ejecuciones:
         print(f"[!] No hay ejecuciones del {args.fecha} con JSON de higiene DNS en outputs/ "
-              f"(hace falta lanzar main.py con --all).", file=sys.stderr)
+              "(hace falta un escaneo de ese día sin --no-higiene ni --no-inventario).", file=sys.stderr)
         return 1
     for dom, carpeta in ejecuciones.items():
         print(f"[*] {dom}: {os.path.basename(carpeta)}")
@@ -599,7 +620,8 @@ def main() -> int:
     print(f"[+] {html}")
     print(f"[+] {txt}")
     print(f"    activos {len(d['activos'])} · nombres con problema de certificado {len(d['certs'])} · cambios {len(d['cambios'])} "
-          f"· para Sistemas {len(d['sistemas'])} nombres en {len(mapa_dns.tareas(d['mapa']))} tareas · IPs sin declarar {len(d['ips_propias'])}")
+          f"· para Sistemas {mapa_dns._cuenta(len(d['sistemas']), 'nombre', 'nombres')} en "
+          f"{mapa_dns._cuenta(len(mapa_dns.tareas(d['mapa'])), 'tarea', 'tareas')} · IPs sin declarar {len(d['ips_propias'])}")
     return 0
 
 

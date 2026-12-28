@@ -536,17 +536,40 @@ def _cmp_vulnerabilidades(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dic
     return out
 
 
+def _como_estaba(h: str, previas: List[Dict], mal, mirado) -> str:
+    """Cómo estaba un nombre la última vez que se miró: «mal», «bien», «nuevo» si no salía en
+    ningún escaneo anterior o «no consta»."""
+    for f in previas:
+        if mal(f, h):
+            return "mal"
+        if mirado(f, h):
+            return "bien"
+    return "nuevo" if previas[0]["web"] and not any(h in f["web"] for f in previas) else "no consta"
+
+
+_WEB_BIEN = ("ok", "redirige", "migrado", "redirige_fuera", "restringido", "sin_contenido", "solo_http")
+
+
 def _cmp_inventario(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dict]:
     out = []
-    caidos = [h for h in act["caidos"] if h not in ant["caidos"]]
-    if caidos:
-        out.append(_c("alta", "Disponibilidad", f"{len(caidos)} servicio(s) que antes no fallaban ahora devuelven error",
-                      "", caidos, clave="servicios_caidos"))
-    ya_caducados = set(ant["caducados"]) | set(ant["tls_caducado"])
-    caducados = [f"{h}: {p}" for h, p in act["caducados"].items() if h not in ya_caducados]
-    if caducados:
-        out.append(_c("alta", "Certificados", f"{len(caducados)} nombre(s) con el certificado caducado que antes no lo estaban",
-                      "", caducados, clave="cert_caducado"))
+    # Solo se dice «antes no fallaba» de lo que antes se miró.
+    antes = {h: _como_estaba(h, previas, lambda f, h: h in f["caidos"], lambda f, h: f["web"].get(h) in _WEB_BIEN) for h in act["caidos"]}
+    for como, texto in (("bien", "servicio(s) que antes no fallaba(n) ahora devuelve(n) error"),
+                        ("nuevo", "nombre(s) visto(s) por primera vez devuelve(n) error"),
+                        ("no consta", "servicio(s) devuelve(n) error y no consta cómo estaba(n) antes")):
+        caidos = [h for h in act["caidos"] if antes[h] == como]
+        if caidos:
+            out.append(_c("alta", "Disponibilidad", f"{len(caidos)} {texto}", "", caidos, clave="servicios_caidos"))
+    antes = {h: _como_estaba(h, previas, lambda f, h: h in f["caducados"] or h in f["tls_caducado"], lambda f, h: h in f["tls_vigente"])
+             for h in act["caducados"]}
+    for como, texto in (("bien", "nombre(s) con el certificado caducado que antes no lo estaba(n)"),
+                        ("nuevo", "nombre(s) visto(s) por primera vez con el certificado caducado"),
+                        ("no consta", "nombre(s) con el certificado caducado; no consta cómo estaba(n) antes")):
+        caducados = [f"{h}: {p}" for h, p in act["caducados"].items() if antes[h] == como]
+        if caducados:
+            out.append(_c("alta", "Certificados", f"{len(caducados)} {texto}", "", caducados, clave="cert_caducado"))
+            if como == "bien":          # recién caducado corre la misma prisa que la víspera, como en su ficha
+                out[-1]["plazo"] = "HOY"
     for clave, c in sorted(act["por_caducar"].items(), key=lambda kv: kv[1]["dias"]):
         antes = (ant["por_caducar"].get(clave) or {}).get("tramo")
         if antes is not None and antes <= c["tramo"]:
@@ -599,7 +622,8 @@ def puertos_abiertos_nuevos(inventario: Dict) -> List[Dict]:
                 continue
             if p.get("es_nuevo") or (a.get("es_nuevo") and k not in conocidas):
                 g = grupos.setdefault(k, {"riesgo": riesgo, "servicio": p.get("servicio") or "desconocido", "hosts": [],
-                                          "ajeno": True, "cerrado_el": ""})
+                                          "ajeno": True, "cerrado_el": "", "antes": False})
+                g["antes"] = g["antes"] or bool(p.get("es_nuevo"))
                 g["cerrado_el"] = max(g["cerrado_el"], str(p.get("cerrado_el") or ""))
                 g["riesgo"] = min(g["riesgo"], riesgo, key=list(_RIESGO_PUERTO).index)
                 g["ajeno"] = g["ajeno"] and ajeno
@@ -609,7 +633,8 @@ def puertos_abiertos_nuevos(inventario: Dict) -> List[Dict]:
         sev, plazo = _RIESGO_PUERTO[g["riesgo"]]
         if g["ajeno"]:
             plazo = "ESTE MES"          # no se puede cerrar desde aquí: se pregunta al proveedor
-        out.append({**_c(sev, "Puertos expuestos", f"Puerto {puerto} ({g['servicio']}) abierto a Internet en {ip}, que antes no lo estaba",
+        out.append({**_c(sev, "Puertos expuestos", f"Puerto {puerto} ({g['servicio']}) abierto a Internet en {ip}, "
+                         + ("que antes no lo estaba" if g["antes"] else "en un nombre visto por primera vez"),
                          "", sorted(set(g["hosts"])), clave=f"puerto:{ip}:{puerto}"), "plazo": plazo,
                     **({"cerrado_el": g["cerrado_el"]} if g["cerrado_el"] else {})})
     return sorted(out, key=lambda c: SEVERIDADES.index(c["severidad"]))

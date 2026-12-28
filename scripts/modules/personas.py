@@ -33,7 +33,7 @@ import requests
 
 from . import estado, rotacion
 from .ioc_extractor import CLAVE_OCULTA, parece_clave
-from .socradar import _tapar_texto
+from .socradar import ALARMA_CERRADA, _tapar_texto
 from .utils import escribir_atomico, get_logger, motivo_de_red
 
 log = get_logger()
@@ -388,8 +388,8 @@ def personas_a_avisar(threat: Dict) -> List[Dict]:
             })
 
     for i in ((threat.get("socradar") or {}).get("incidents") or {}).get("incidents") or []:
-        if not isinstance(i, dict):
-            continue
+        if not isinstance(i, dict) or str(i.get("status") or "").upper() in ALARMA_CERRADA:
+            continue            # cerrada o falso positivo: no se le pide nada a nadie
         texto = " ".join(str(i.get("alarm_text") or "").split())
         if "credential" not in texto.lower():
             continue

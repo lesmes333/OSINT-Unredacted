@@ -37,10 +37,10 @@ CERO = re.compile(r"^0+$")
 
 _PROHIBIDOS = re.compile(
     r"(^|/)("
-    r"\.env(\..+)?|\.privado\.txt|targets\.txt|infra_conocida\.json|ajustes_locales\.json|incidente\.json|"
+    r"\.env(\..+)?|\.privado\.txt|targets\.txt|dominios\.txt|infra_conocida\.json|ajustes_locales\.json|incidente\.json|"
     r"confirmaciones_nmap\.json|vigilancia(\.[^/]*)?\.json|darkweb_(onions|seeds)(\.local)?\.json|"
     r"dominios_parecidos_revisados\.txt|"
-    r"(cuentas|correos)_[^/]*\.(csv|txt|xlsx)|[^/]*_activos_[^/]*\.json|[^/]*\.(session|session-journal|"
+    r"(cuentas|correos)[^/]*\.(csv|txt|xlsx)|[^/]*_activos_[^/]*\.json|[^/]*\.(session|session-journal|"
     r"db|sqlite3?|pem|p12|pfx|key|jks|keystore)"
     r")$|(^|/)outputs(/|$)|(^|/)dns_zones/", re.I)
 _PERMITIDOS = re.compile(r"\.example(\.[a-z]+)?$|(^|/)dns_zones/README\.md$", re.I)

@@ -49,7 +49,7 @@ def _pasadas(outputs: str) -> Dict[str, Dict[str, List[str]]]:
         if not m:
             continue
         jsons = sorted(j for j in glob.glob(os.path.join(outputs, nombre, "*_activos_*.json"))
-                       if "inventario" not in os.path.basename(j))
+                       if "_inventario_activos_" not in os.path.basename(j))
         if jsons:
             out.setdefault(m.group("fecha"), {}).setdefault(m.group("dom"), []).append((m.group("hora"), jsons[-1]))
     return {f: {d: [r for _, r in sorted(rs, reverse=True)] for d, rs in doms.items()} for f, doms in out.items()}
@@ -118,7 +118,7 @@ def _sembrar(outputs: str, pasadas: Dict, hasta: str, codigo: Dict, historico: D
         momento = _momento(informes, f)
         cod = _codigo_en(codigo, momento)
         recs = rec.fusionar([rec.desde_informe(d, codigo=cod, historico_puertos=historico) for d in informes.values()])
-        est, _, _ = hz.actualizar(est, recs, lambda h, i=informes, c=cod: rec.comprobado_hoy(h, i, c), momento)
+        est, _, _ = hz.actualizar(est, rec.con_su_clave(recs, est), lambda h, i=informes, c=cod: rec.comprobado_hoy(h, i, c), momento)
     return est
 
 
@@ -235,7 +235,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool, red: bool 
         if str(previo.get("ultimo") or "")[:10] > momento[:10]:
             avisos.append("Es un informe de una fecha ya superada: se genera sin tocar el estado de los hallazgos.")
         else:
-            est, recs, seg = hz.actualizar(previo, recs, lambda h: rec.comprobado_hoy(h, informes, codigo), momento,
+            est, recs, seg = hz.actualizar(previo, rec.con_su_clave(recs, previo), lambda h: rec.comprobado_hoy(h, informes, codigo), momento,
                                            rec.comparador(outputs, momento, list(informes), codigo, historico))
             raras = [r for r in recs if r.get("tipo") not in rec.GUIAS or r.get("plazo") not in rec.PLAZOS]
             if raras:

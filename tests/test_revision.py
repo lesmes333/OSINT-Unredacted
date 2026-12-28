@@ -66,7 +66,7 @@ class TestEntrada(ConCarpeta):
 
     def test_un_valor_que_no_sirve_se_dice_antes_de_empezar(self):
         for f, malos in ((argumentos._positivo, ("0", "-1", "x")), (argumentos._formatos, ("pdf", "", "json,pdf")),
-                         (argumentos._puertos, ("99999", "abc", "0"))):
+                         (argumentos._puertos, ("99999", "abc", "0")), (argumentos._ruta, ("/no/existe.json",))):
             for m in malos:
                 with self.assertRaises(argparse.ArgumentTypeError):
                     f(m)
@@ -122,6 +122,9 @@ class TestDns(unittest.TestCase):
         corte = dns.resolver.LifetimeTimeout(timeout=1, errors=[])
         self.assertEqual(self._resuelve(CNAME=["x.ejemplo.net."], A=corte, AAAA=corte), "sin_respuesta")
         self.assertEqual(self._resuelve(CNAME=["x.ejemplo.net."]), "cname_sin_ip")
+        for texto, sale in (("v=DKIM1; p=x", "sin_registro_a"), ("v=spf1 include:ejemplo.net ~all", "sin_registro_a"),
+                            ("v=spf1 -all", "cname_sin_ip"), ("google-site-verification=x", "cname_sin_ip")):
+            self.assertEqual(self._resuelve(CNAME=["dkim.ejemplo.net."], TXT=[texto]), sale, texto)
 
     def _clasifica(self, *activos, **k):
         k.setdefault("declarados", {})
@@ -132,6 +135,10 @@ class TestDns(unittest.TestCase):
             ac = self._clasifica(_activo(ips=(), cnames=["x.ejemplo.net"], estado_dns=e, estado_web="no_resuelve"))
             self.assertEqual(ac["ok"], [])
             self.assertIn(texto, ac["revisar"][0]["motivo"])
+
+    def test_un_alias_de_firma_de_correo_no_es_una_web_rota(self):
+        ac = self._clasifica(_activo("dkim1.ejemplo.com", ips=(), cnames=["dkim.ejemplo.net"], estado_dns="sin_registro_a", estado_web="no_resuelve"))
+        self.assertEqual((ac["revisar"], [x["host"] for x in ac["ok"]]), ([], ["dkim1.ejemplo.com"]))
 
     def test_sin_mirar_los_puertos_no_se_habla_de_borrar(self):
         a = _activo("smtp.ejemplo.com", estado_web="sin_web", puertos_comprobados=False)

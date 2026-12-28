@@ -31,6 +31,7 @@ sitio y Telegram se lee siempre sin unirse (salvo que el operador lo active).
 """
 
 import hashlib
+import html as html_mod
 import ipaddress
 import json
 import os
@@ -44,7 +45,7 @@ from urllib.parse import quote_plus
 import requests
 
 from . import estado, pastes
-from .ioc_extractor import CLAVE_OCULTA, TEXTO_OCULTO, extract_iocs, ocultar_credenciales
+from .ioc_extractor import CLAVE_OCULTA, TEXTO_OCULTO, _clave_suelta, extract_iocs, ocultar_credenciales
 from .utils import get_logger, is_valid_domain, leer_dominio, motivo_de_red, ocultar_secretos, run_parallel
 from .vigilancia_cache import (  # noqa: F401 (también se usan desde aquí)
     Cache,
@@ -55,7 +56,7 @@ from .vigilancia_ip import (  # noqa: F401 (también se usan desde aquí)
 )
 from .vigilancia_clases import (  # noqa: F401 (también se usan desde aquí)
     CLASES, TERMINOS_FRAUDE, _RE_FRAUDE, _RE_FRAUDE_FUERTE, _dedup, _marca, aparece, aplicar_contexto, clase_de,
-    es_amplio, es_compuesto, exigir_contexto, graduar, separar_revisadas,
+    en_unicode, es_amplio, es_compuesto, exigir_contexto, graduar, separar_revisadas,
 )
 from .vigilancia_texto import (  # noqa: F401 (también se usan desde aquí)
     _md, a_html, a_markdown, donde, por_clase, sin_resultado, texto_denuncias,
@@ -181,6 +182,12 @@ def normalizar(crudo: Dict) -> Dict:
             vistos.add(v.lower())
             limpios.append(v)
         lista[tipo] = limpios
+    # Un dominio con ñ o tilde se guarda como «xn--…», que es lo que entienden el DNS y las bases
+    # de datos; en un foro o en Telegram la gente lo escribe con sus letras, y así se busca también.
+    for d in lista["dominios"]:
+        natural = en_unicode(d) if "xn--" in d else d
+        if natural != d and natural.lower() not in {t.lower() for t in lista["terminos"]}:
+            lista["terminos"].append(natural)
     return lista
 
 
@@ -219,31 +226,39 @@ def vacia(lista: Dict) -> bool:
 
 _RE_ECO = re.compile(
     r"(?i)(search(ed)?\s+(results?\s+)?for|results?\s+for|no\s+results|nothing\s+found|not\s+found|"
-    r"0\s+results|did\s+not\s+match|resultados?\s+(de|para)|sin\s+resultados|no\s+se\s+encontr|"
+    r"(?<!\d)0\s+results|did\s+not\s+match|resultados?\s+(de|para)|sin\s+resultados|no\s+se\s+encontr|"
     r"buscando|you\s+searched|your\s+search|ничего\s+не\s+найдено|результаты\s+поиска)")
 
 
 _RE_SIN_RESULTADOS = re.compile(
-    r"(?i)(no\s+results|nothing\s+found|not\s+found|0\s+results|did\s+not\s+match|sin\s+resultados|"
+    r"(?i)(no\s+results|nothing\s+found|not\s+found|(?<!\d)0\s+results|did\s+not\s+match|sin\s+resultados|"
     r"no\s+se\s+encontr|ничего\s+не\s+найдено)")
 
 
 def es_eco(extracto: str, termino: str) -> bool:
     """True si el extracto es la página repitiendo lo que buscamos: «Resultados
     para X», «No se encontró X», o un texto que no contiene nada más que X."""
-    if re.search(re.escape(termino) + r"[:;|][^\s:;|]{4,}", extracto or "", re.IGNORECASE):
-        return False        # «correo:contraseña»: aunque no haya nada más escrito, es justo lo que se busca
-    resto = re.sub(re.escape(termino), " ", extracto or "", flags=re.IGNORECASE)
+    t = re.escape(termino)
+    eco, negativa = (rx.pattern.removeprefix("(?i)") for rx in (_RE_ECO, _RE_SIN_RESULTADOS))
+    frase = rf"(?P<frase>{eco}[\s\W]{{0,12}})?"
+    for m in re.finditer(frase + t + r"[:;|](?P<detras>[^\s:;|]{4,})", extracto or "", re.IGNORECASE):
+        # «correo:contraseña»: aunque no haya nada más escrito, es justo lo que se busca. Pero en
+        # «Resultados para X|Buscador» o «No results for X;lang=es» lo de detrás es de la página.
+        detras = m.group("detras")
+        if not m.group("frase") or (_clave_suelta(detras)[0] and not re.match(r"[a-z_]+=", detras, re.IGNORECASE)):
+            return False
+    resto = re.sub(t, " ", extracto or "", flags=re.IGNORECASE)
     resto = re.sub(r"[\W_]+", " ", resto).strip()
     if len(resto) < 12:
         return True
     # «Search results for “X” · 2 services found · [anuncios]»: el texto es largo,
     # pero el término solo está en la frase que repite la consulta.
-    sin_frase = re.sub(_RE_ECO.pattern + r"[\s\W]{0,12}" + re.escape(termino), " ", extracto or "", flags=re.IGNORECASE)
-    if not re.search(re.escape(termino), sin_frase, flags=re.IGNORECASE):
+    sin_frase = re.sub(eco + r"[\s\W]{0,12}" + t, " ", extracto or "", flags=re.IGNORECASE)
+    if not re.search(t, sin_frase, flags=re.IGNORECASE):
         return True
-    # «X — no results»: una negativa corta lo es aunque el término vaya delante.
-    return bool(_RE_SIN_RESULTADOS.search(extracto or "")) and len(resto) < 160
+    # «X — no results»: una negativa corta lo es aunque el término vaya delante, si no hay cifras por medio:
+    # «cuentas de X, 5400 líneas, 2FA not found en la mitad» no habla de la búsqueda.
+    return len(resto) < 160 and bool(re.search(rf"{t}[^\d$€]{{0,60}}{negativa}|{negativa}[^\d$€]{{0,60}}{t}", extracto or "", re.IGNORECASE))
 
 
 def sanear(texto: str, propios: List[str], ancho: int = 300, centro: str = "") -> Tuple[str, bool]:
@@ -294,6 +309,15 @@ def sanear(texto: str, propios: List[str], ancho: int = 300, centro: str = "") -
 def huella(hit: Dict) -> str:
     """Identificador estable de una coincidencia (para saber si ya se vio)."""
     base = f"{hit.get('termino', '').lower()}|{hit.get('fuente', '')}|{hit.get('url') or hit.get('extracto', '')[:120]}"
+    if hit.get("capa") == "foros" and hit.get("incluye_contrasena"):
+        # La url es la de la búsqueda, la misma para todos sus resultados: sin el texto, la credencial
+        # se confundía con la mención inocente de encima. Solo lo pegado a cada contraseña: las visitas
+        # y «hace 2 días» cambian a diario.
+        base += "|" + "|".join(sorted(set(re.findall(
+            r"(?:\S+\s+)?(?:[:;|,/=>-]+\s*)?" + re.escape(CLAVE_OCULTA) + r"|\S+" + re.escape(CLAVE_OCULTA),
+            hit.get("extracto", "").lower()))))
+    elif hit.get("capa") == "intelx" and not hit.get("url") and hit.get("fecha"):
+        base += f"|{hit['fecha']}"          # muchos registros se llaman igual («Passwords.txt») o no tienen nombre
     return hashlib.sha1(base.encode("utf-8", "replace")).hexdigest()[:16]
 
 
@@ -313,6 +337,8 @@ def _hit(termino: Dict, capa: str, fuente: str, texto: str, propios: List[str], 
          "iocs": {k: v for k, v in (iocs or {}).items()
                   if k in ("onion", "dominios", "ips", "btc", "eth", "xmr", "cve") and v}}
     h["id"] = huella(h)
+    if capa == "intelx" and h["fecha"]:
+        h["id_previo"] = huella({**h, "fecha": ""})     # con el que se guardó antes de contar la fecha
     return h
 
 
@@ -1107,7 +1133,8 @@ def fuente_leaksites(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[
     for p in rec["paginas"]:
         if p["estado"] == "bloqueada":
             continue
-        sitio, texto = p["sitio"], re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", p["html"]))
+        # «Mu&ntilde;oz», «T&amp;M»: sin traducirlos, esos nombres no se encontraban nunca.
+        sitio, texto = p["sitio"], re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", " ", p["html"])))
         hits += [_hit(i, "leaksites", f"leaksite:{sitio['group']}", texto, propios, url=sitio["url"])
                  for i in utiles if aparece(texto, i["valor"])]
     leidos, sin_mirar = rec["leidas"], rec["total"] - rec["intentados"]
@@ -1512,7 +1539,7 @@ def ejecutar(lista: Dict, usar_tor: bool = True, cache_dir: str = None, pivot: b
             res["pivot"].update({"coincidencias": p["coincidencias"], "cobertura": p["cobertura"]})
     cache.volcar()
     if fuentes and previo:
-        res = fusionar(previo, res, fuentes, items, propios, contexto)
+        res = fusionar(previo, res, fuentes, items, propios, contexto, reglas)
     res["segundos"] = round(time.time() - t0, 1)
     return res
 
@@ -1552,11 +1579,12 @@ def validar_fuentes(texto: str) -> Tuple[List[str], List[str]]:
 
 
 def fusionar(previo: Dict, parcial: Dict, fuentes: List[str], items: List[Dict], propios: List[str],
-             contexto: Dict[str, List[str]] = None) -> Dict:
+             contexto: Dict[str, List[str]] = None, reglas: List[Dict] = None) -> Dict:
     """Mete en `previo` lo que una pasada parcial ha traído de `fuentes`: de los
     términos que esas fuentes han contestado vale lo nuevo; de lo demás (otras
     fuentes, términos que siguen pendientes, una fuente que ha vuelto a fallar) se
-    conserva lo que había. Los grados se recalculan con el conjunto."""
+    conserva lo que había, pasado por las reglas de la lista de HOY. Los grados se
+    recalculan con el conjunto."""
     if not previo or previo.get("status") != "ok":
         return parcial
     valores = {i["valor"].lower() for i in items}
@@ -1574,6 +1602,7 @@ def fusionar(previo: Dict, parcial: Dict, fuentes: List[str], items: List[Dict],
 
     ya = {h["id"] for h in parcial.get("coincidencias") or []} | {h["id"] for h in parcial.get("revisadas") or []}
     viejas = [dict(h) for h in previo.get("coincidencias") or [] if _vale(h) and h.get("id") not in ya]
+    viejas, apartadas = separar_revisadas(aplicar_contexto(viejas, contexto), reglas)
     hits = _dedup(exigir_contexto(list(parcial.get("coincidencias") or []) + viejas, items, propios))
     for h in hits:
         h["clase"] = clase_de(h, propios, contexto)
@@ -1587,12 +1616,13 @@ def fusionar(previo: Dict, parcial: Dict, fuentes: List[str], items: List[Dict],
     orden = list(FUENTES)
     cobertura.sort(key=lambda c: orden.index(c["clave"]) if c.get("clave") in orden else len(orden))
     out = dict(parcial)
-    revisadas = _dedup(list(parcial.get("revisadas") or []) + [h for h in previo.get("revisadas") or [] if _vale(h)])
+    revisadas = _dedup(list(parcial.get("revisadas") or []) + [h for h in previo.get("revisadas") or [] if _vale(h)] + apartadas)
     out.update({"coincidencias": hits, "cobertura": cobertura, "resumen": graduar(hits), "revisadas": revisadas,
                 "consulta": consulta_global(cobertura),
                 "parcial": {"fuentes": list(fuentes), "sobre": previo.get("fecha", "")}})
     if not (parcial.get("pivot") or {}).get("semillas") and previo.get("pivot"):
-        out["pivot"] = previo["pivot"]
+        del_pivot = [dict(h) for h in previo["pivot"].get("coincidencias") or []]
+        out["pivot"] = {**previo["pivot"], "coincidencias": separar_revisadas(aplicar_contexto(del_pivot, contexto), reglas)[0]}
     return out
 
 
@@ -1618,7 +1648,7 @@ def volcar_en_grafo(g, resultado: Dict, con_coincidencias: bool = False) -> None
         g.add_iocs(h.get("iocs") or {}, fuente, link_to=k, rel="aparece_con")
         if con_coincidencias:
             g.add("coincidencia", f"{h['termino']} @ {h['fuente']} #{h['id']}", fuente, tier,
-                  attrs={"fecha": h.get("fecha", "")})
+                  attrs={"fecha": h.get("fecha", ""), "id_previo": h.get("id_previo", "")})
     for ip, f in ((resultado.get("ips") or {}).get("fichas") or {}).items():
         r = f.get("resumen") or {}
         k = ("", "")
