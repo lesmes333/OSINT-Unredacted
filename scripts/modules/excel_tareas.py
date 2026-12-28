@@ -1,6 +1,6 @@
 """El Excel para repartir el trabajo entre Sistemas y Desarrollo.
 
-Una hoja por equipo con una fila por tarea; en «Detalle», una fila por cada máquina, nombre o
+Una hoja por equipo con una fila por tarea; la limpieza de DNS y dónde está alojado cada nombre; en «Detalle», una fila por cada máquina, nombre o
 fichero que hay que tocar; y en «Paso a paso», cómo se hace cada tipo de tarea. Se escribe con
 los mismos datos que el informe único: no decide prioridades ni estados.
 """
@@ -8,13 +8,15 @@ import datetime as dt
 import re
 from typing import Any, Dict, List, Tuple
 
-from . import versiones
+from . import mapa_dns, versiones
 from .enlaces import fechas, limpio
 
 EQUIPOS = ("Sistemas", "Desarrollo")
 PRIORIDAD = {"HOY": "Crítica", "ESTA SEMANA": "Alta", "ESTE MES": "Media", "CUANDO SE PUEDA": "Baja"}
 COLOR = {"Crítica": "FF7C80", "Alta": "F8CBAD", "Media": "FFE699", "Baja": "E7E6E6"}
 ESTADOS = {"abierto": "Pendiente", "en curso": "En curso"}
+COLOR_DNS = {"Borrar": "FF7C80", "Pasar al DNS interno": "F8CBAD", "Redirigir o borrar": "FFD966", "Preguntar antes de borrar": "FFF2CC",
+             **{v[1]: v[2] for v in mapa_dns.ESTADOS.values() if v[1] != "Borrar"}, "CADUCADO": "FF7C80", "Caduca pronto": "FFD966", "Válido": "C6E0B4"}
 LISTA_ESTADOS = ("Pendiente", "En curso", "Hecho", "No aplica")
 
 # Nombre corto y qué hay que hacer, en una frase, para quien no conoce la herramienta.
@@ -43,12 +45,14 @@ TAREA = {
     "correo_dns": ("Mejorar la protección del correo", "Cambiar en el DNS los registros del detalle, por orden de prioridad."),
     "certificado_emisor_nuevo": ("Confirmar un certificado de una autoridad nueva", "Confirmar quién lo pidió. Si nadie lo reconoce, revocarlo."),
 }
+HOJA_LIMPIEZA = "Limpieza de DNS"
 _SIN_ELEMENTOS = 25             # líneas de evidencia que se pasan al detalle cuando no hay elementos sueltos
 
 
 _LLANO = ((r"\bCRITICAL\b", "crítica"), (r"\bHIGH\b", "alta"), (r"\bMEDIUM\b", "media"), (r"\bLOW\b", "baja"), (r"\bhosts\b", "sitios"),
           (r"\bhost\b", "sitio"), (r"(\d+) CVE, el peor (\w+)", r"\1 fallos conocidos, el peor de gravedad \2"), (r"`", ""),
-          (r"(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}):\d{2}(?: UTC)?", r"\3/\2/\1 \4 UTC"), (r" nombre\(s\)", " nombres"))
+          (r"(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}):\d{2}(?: UTC)?", r"\3/\2/\1 \4 UTC"), (r" nombre\(s\)", " nombres"),
+          (r"(?<![\w/-])(\d{2})-(\d{2})-(\d{4})(?![\w/-])", r"\1/\2/\3"))
 
 
 def _llano(texto: Any) -> str:
@@ -234,6 +238,34 @@ def _objetivo(a: Dict, cache: Dict) -> str:
     return versiones.objetivo(programa, version, cache) if a["tipo"] == "software_vulnerable" else ""
 
 
+def nombres_dns(informes: Dict[str, Dict]) -> List[Dict]:
+    """Todos los nombres de todos los dominios, con lo que hay que hacer y dónde están alojados."""
+    filas: List[Dict] = []
+    for dominio, d in informes.items():
+        disc = d.get("discovery") or {}
+        if disc.get("inventario") and (disc.get("higiene_dns") or {}).get("acciones"):
+            filas += mapa_dns.construir(disc["inventario"], disc["higiene_dns"], dominio)
+    for f in filas:
+        donde = "" if f["donde"] in ("—", "-") else f["donde"].replace(" · ", ", ")
+        f["alojado"] = ", ".join(x for x in (donde, f["region"] if f["region"] not in ("", "global") else "") if x)
+    return filas
+
+
+def alojamientos(filas: List[Dict]) -> List[Dict]:
+    """Los nombres que existen, juntos por la dirección a la que apuntan (las de una CDN, por su servicio)."""
+    out: Dict[str, Dict] = {}
+    for f in filas:
+        if f["codigo"] == "NO_EXISTE":
+            continue
+        ips = f["ip"].split() or ["Sin dirección"]
+        for ip in ([f["alojado"]] if "cdn" in f["alojado"].lower() or f["tercero"] and f["alojado"] else ips):
+            g = out.setdefault(ip, {"ip": ip, "alojado": f["alojado"], "nombres": [], "entornos": set(), "quitar": 0})
+            g["nombres"].append(f["host"])
+            g["entornos"].update({f["entorno"]} - {"—", "-", ""})
+            g["quitar"] += bool(f["limpieza"])
+    return sorted(out.values(), key=lambda g: (-len(g["nombres"]), g["ip"]))
+
+
 def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Dict = None, cache_versiones: Dict = None) -> Dict:
     """Las tareas de los dos equipos, cada una con su detalle. `mod`: lo de informe_unico.construir."""
     hosts, por_clave = _hosts(informes), {r["clave"]: r for r in recs}
@@ -256,6 +288,7 @@ def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Di
     return {"fecha": mod["fecha"], "dominios": mod["dominios"], "tareas": tareas,
             "de_otros": sum(a["equipo"] not in EQUIPOS for a in mod["acciones"]),
             "vulnerabilidades": mod.get("vulnerabilidades") or [], "sin_comprobar": mod.get("sin_comprobar") or [],
+            "dns": nombres_dns(informes),
             "codigo_leido": str((codigo or {}).get("fecha") or "")[:10]}
 
 
@@ -268,6 +301,8 @@ def _cuantos(t: Dict) -> str:
 
 
 def _dia(texto: str) -> Any:
+    """AAAA-MM-DD o DD-MM-AAAA."""
+    texto = re.sub(r"^(\d{2})-(\d{2})-(\d{4})$", r"\3-\2-\1", str(texto or ""))
     try:
         return dt.date.fromisoformat(texto[:10])
     except ValueError:
@@ -283,7 +318,7 @@ def _poner(ws, fila: int, col: int, valor: Any, **estilo):
     if isinstance(valor, str) and valor.startswith("="):
         c.data_type = "s"
     if isinstance(valor, dt.date):
-        c.number_format = "DD/MM/YYYY"
+        c.number_format = "dd/mm/yyyy"       # en mayúsculas, el visor del Mac lee «DD» como día del año
     for k, v in estilo.items():
         setattr(c, k, v)
     return c
@@ -302,7 +337,7 @@ def _alto(textos: List[Tuple[Any, int]], minimo: int = 1) -> float:
 
 
 def _hoja(wb, nombre: str, titulo: str, nota: str, columnas: List[Tuple[str, int]], filas: List[List[Any]], e: Dict,
-          estado_en: int = 0, prioridad_en: int = 0):
+          estado_en: int = 0, prioridad_en: int = 0, fijas: int = 0):
     """Hoja con título, nota, tabla con filtro, cabecera fija y lista de estados. Devuelve (hoja, primera fila)."""
     from openpyxl.formatting.rule import FormulaRule
     from openpyxl.utils import get_column_letter as letra
@@ -320,10 +355,10 @@ def _hoja(wb, nombre: str, titulo: str, nota: str, columnas: List[Tuple[str, int
         for j, v in enumerate(fila, 1):
             corto = isinstance(v, (int, dt.date)) or j in (estado_en, prioridad_en)
             c = _poner(ws, i, j, v, font=e["txt"], alignment=e["centro"] if corto else e["wrap"], border=e["borde"])
-            if j == prioridad_en and v in COLOR:
-                c.fill, c.font = e["fill"](COLOR[v]), e["negrita"]
+            if j == prioridad_en and (color := COLOR.get(v) or COLOR_DNS.get(v)):
+                c.fill, c.font = e["fill"](color), e["negrita"]
         ws.row_dimensions[i].height = _alto([(v, columnas[j][1]) for j, v in enumerate(fila) if isinstance(v, str)])
-    ws.freeze_panes = ws.cell(row=r0 + 1, column=4 if estado_en else 1)
+    ws.freeze_panes = ws.cell(row=r0 + 1, column=(fijas or (3 if estado_en else 0)) + 1)
     fin = r0 + len(filas)
     if filas:
         ws.auto_filter.ref = f"A{r0}:{letra(len(columnas))}{fin}"
@@ -386,6 +421,9 @@ def libro(d: Dict):
             sitio[t["n"]] = (equipo, r1 + i)
             ws.cell(row=r1 + i, column=3).font = e["negrita"]
 
+    if d["dns"]:
+        _hojas_dns(wb, d["dns"], e)
+
     # ---------- Detalle ----------
     filas, primera = [], {}
     for t in tareas:
@@ -398,7 +436,12 @@ def libro(d: Dict):
                    ("Dónde está", 40), ("Qué hacer con él", 46), ("Estado", 12), ("Comentario", 30)], filas, e, estado_en=10, prioridad_en=2)
     for equipo, (ws, f0, suyas) in hojas.items():
         for i, t in enumerate(suyas):
-            _enlazar(ws.cell(row=f0 + i, column=6), "Detalle", r1 + primera[t["n"]], e)
+            c = ws.cell(row=f0 + i, column=6)
+            if t["tipo"] == "dns_borrar" and d["dns"]:
+                c.value = f"Ver la hoja {HOJA_LIMPIEZA}"
+                _enlazar(c, HOJA_LIMPIEZA, 1, e)
+            else:
+                _enlazar(c, "Detalle", r1 + primera[t["n"]], e)
 
     # ---------- Vulnerabilidades ----------
     programas = {t["objeto"]: t for t in tareas if t["tipo"] == "software_vulnerable"}
@@ -441,6 +484,42 @@ def libro(d: Dict):
     return wb
 
 
+def _hojas_dns(wb, filas: List[Dict], e: Dict) -> None:
+    quitar = sorted((f for f in filas if f["limpieza"]),
+                    key=lambda f: (mapa_dns.LIMPIEZA.index(f["limpieza"]), f["dominio"], f["host"]))
+    _hoja(wb, HOJA_LIMPIEZA, f"Limpieza de DNS: nombres para quitar o revisar ({len(quitar)})",
+          "Empezar por arriba. Borrar: no hay nada detrás. Preguntar antes: desde fuera no se ve nada, pero podría estar en uso; no borrar "
+          "sin hacer lo que dice Antes de tocarlo. Al borrar uno, mirar también si está en el código, porque un despliegue podría volver a crearlo. Los que redirigen al "
+          "dominio nuevo no están aquí: se quitan al acabar la migración (hoja Mapa DNS).",
+          [("Qué hacer", 20), ("Nombre", 38), ("Dominio", 13), ("Por qué", 56), ("Antes de tocarlo", 44), ("Apunta a", 26), ("Dónde está alojado", 30), ("Entorno", 16),
+           ("Cómo responde hoy", 30), ("¿Está en el código?", 44), ("Estado", 12), ("Quién lo hace", 18), ("Comentario", 34)],
+          [[f["limpieza"], f["host"], f["dominio"], _llano(f["frase"]), _llano(f["antes"]), f["cname"] or "\n".join(f["ip"].split()) or "Sin dirección", f["alojado"] or "Sin identificar",
+            f["entorno"], f["web"], _llano(f["declarado"]), "Pendiente", "", ""] for f in quitar], e, estado_en=11, prioridad_en=1)
+
+    sitios = alojamientos(filas)
+    _hoja(wb, "Alojamiento", f"Dónde está alojado cada nombre ({len(sitios)} sitios)",
+          "Una fila por máquina, balanceador o servicio, con todos los nombres que apuntan a él.",
+          [("Dirección o servicio", 30), ("Dónde está", 34), ("Entorno", 24), ("Nombres", 10), ("Para limpiar", 11), ("Cuáles son", 150)],
+          [[g["ip"], g["alojado"] or "Sin identificar", ", ".join(sorted(g["entornos"])), len(g["nombres"]), g["quitar"], _varios(sorted(g["nombres"]), 3000)]
+           for g in sitios], e, fijas=1)
+
+    _hoja(wb, "Mapa DNS", f"Mapa DNS: todos los nombres ({len(filas)})",
+          "Para buscar un nombre o filtrar: por Qué hacer, por Dónde está alojado o por Entorno.",
+          [("Nombre", 38), ("Dominio", 13), ("Qué hacer", 22), ("Qué le pasa", 56), ("Dónde está alojado", 30), ("Apunta a", 26), ("Entorno", 16),
+           ("Cómo responde hoy", 30), ("Certificado", 34), ("El certificado caduca", 13), ("¿Está en el código?", 44), ("Visto por primera vez", 13)],
+          [[f["host"], f["dominio"], f["limpieza"] or f["que_hacer"], _llano(f["frase"]), f["alojado"], f["cname"] or "\n".join(f["ip"].split()), f["entorno"], f["web"],
+            _llano(f["cert_texto"]), _dia(f["cert"].get("caduca")), _llano(f["declarado"]), _dia(f["primera_vez"])] for f in filas],
+          e, prioridad_en=3, fijas=1)
+
+    certs = mapa_dns.inventario_certificados(filas)
+    if certs:
+        _hoja(wb, "Certificados", f"Certificados instalados ({len(certs)})", "Del que antes caduca al que más dura.",
+              [("Estado", 15), ("Certificado", 28), ("Caduca el", 13), ("Días que quedan", 11), ("Nombres que lo usan", 12), ("Emitido por", 20),
+               ("Dónde está instalado", 36), ("Dominio", 16), ("No vale para estos", 50), ("Cuáles son", 110)],
+              [[g["estado"], g["cn"], _dia(g["caduca"]), g["dias"], len(g["hosts"]) + len(g["no_vale"]), g["emisor"], _llano(g["donde"]), g["dominios"],
+                _varios(g["no_vale"], 1500), _varios(g["hosts"], 1500)] for g in certs], e, prioridad_en=1, fijas=2)
+
+
 def _resumen(ws, d: Dict, sitio: Dict[int, Tuple[str, int]], e: Dict) -> None:
     tareas = d["tareas"]
     for col, ancho in zip("ABCDEFG", (22, 13, 13, 13, 13, 13, 62)):
@@ -470,9 +549,30 @@ def _resumen(ws, d: Dict, sitio: Dict[int, Tuple[str, int]], e: Dict) -> None:
         _poner(ws, fila, 5, _llano(t["que_pasa"]), font=e["txt"], alignment=e["wrap"], border=e["borde"])
         ws.merge_cells(start_row=fila, start_column=5, end_row=fila, end_column=7)
         ws.row_dimensions[fila].height = _alto([(t["corta"], 39), (t["que_pasa"], 88)])
+    if d["dns"]:
+        fila += 2
+        _enlazar(_poner(ws, fila, 1, HOJA_LIMPIEZA), HOJA_LIMPIEZA, 1, e)
+        doms = d["dominios"][:4]
+        for j, h in enumerate([*doms, "Total"], 2):
+            _poner(ws, fila, j, h, font=e["cab"], fill=e["cab_fill"], alignment=e["centro"], border=e["borde"])
+        for que in mapa_dns.LIMPIEZA:
+            suyos = [f for f in d["dns"] if f["limpieza"] == que]
+            fila += 1
+            _poner(ws, fila, 1, que, font=e["negrita"], fill=e["fill"](COLOR_DNS[que]), alignment=e["wrap"], border=e["borde"])
+            for j, n in enumerate([*(sum(f["dominio"] == x for f in suyos) for x in doms), len(suyos)], 2):
+                _poner(ws, fila, j, n, font=e["negrita"], alignment=e["centro"], border=e["borde"])
+            ws.row_dimensions[fila].height = _alto([(que, 20)])
+        migrados = sum(f["codigo"] == "MIGRADO" for f in d["dns"])
+        if migrados:
+            fila += 1
+            _poner(ws, fila, 1, f"Otros {migrados} nombres ya redirigen al dominio nuevo: se podrán borrar al acabar la migración.", font=e["nota"])
     leido = fechas(d["codigo_leido"])
     notas = [("Sistemas y Desarrollo", "La lista de trabajo de cada equipo. Se puede cambiar el estado, el responsable y el comentario."),
              ("Detalle", "Cada máquina, nombre o fichero que hay que tocar, uno por fila."),
+             *([(HOJA_LIMPIEZA, "Los nombres para quitar o revisar, para pasárselos a quien lleva el DNS."),
+                ("Alojamiento", "Cada máquina, balanceador o servicio y los nombres que tiene."),
+                ("Mapa DNS", "Todos los nombres, con dónde está cada uno, cómo responde y su certificado."),
+                ("Certificados", "Qué certificados hay, cuándo caducan y dónde están.")] if d["dns"] else []),
              ("Vulnerabilidades", "Los fallos de los programas que hay que actualizar y a qué versión subir."),
              ("Paso a paso", "Cómo comprobar, arreglar y dar por hecha cada tarea."),
              ("Prioridad", "Crítica: hoy. Alta: esta semana. Media: este mes. Baja: cuando se pueda."),

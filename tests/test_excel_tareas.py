@@ -95,6 +95,48 @@ class TestExcel(_ConCarpeta):
         self.assertEqual(faltan, [])
 
 
+class TestHojasDns(unittest.TestCase):
+    def _informes(self):
+        def a(h, estado="ok", **k):
+            return {"host": h, "ips": ["203.0.113.5"], "resuelve": True, "estado_web": estado, "region": "eu-west-3", "cnames": [], "tls": {}, **k}
+        casos = {"borrar": [a("viejo.ejemplo.com", "sin_backend")],
+                 "arreglar": [a("interno.ejemplo.com"), a("www.app.ejemplo.com", "sin_backend")],
+                 "revisar": [a("raro.ejemplo.com", "sitio_por_defecto"), a("demo.ejemplo.com"), a("vpn.ejemplo.com", "sin_backend")],
+                 "migrados": [a("antes.ejemplo.com", "migrado")], "ok": [a("app.ejemplo.com")]}
+        extra = {"interno.ejemplo.com": {"motivo": "IP privada publicada en el DNS público"}, "www.app.ejemplo.com": {"www_de": "app.ejemplo.com"},
+                 "demo.ejemplo.com": {"motivo": "el nombre sugiere pruebas"}, "vpn.ejemplo.com": {"en_uso": "acceso a la VPN"}}
+        acciones = {k: [{"host": x["host"], "ip": "203.0.113.5", "donde": "AWS · EC2", "motivo": "huérfano", **extra.get(x["host"], {})} for x in l]
+                    for k, l in casos.items()}
+        return {DOM: {"discovery": {"inventario": {"activos": [x for l in casos.values() for x in l]}, "higiene_dns": {"acciones": acciones}}}}
+
+    def test_que_entra_en_la_limpieza(self):
+        filas = xt.nombres_dns(self._informes())
+        self.assertEqual({f["host"].split(".")[0]: f["limpieza"] for f in filas if f["limpieza"]},
+                         {"viejo": "Borrar", "interno": "Pasar al DNS interno", "www": "Redirigir o borrar", "raro": "Preguntar antes de borrar"})
+        self.assertTrue(all(bool(f["antes"]) == bool(f["limpieza"]) for f in filas))
+        self.assertIn("se cortarían", next(f["antes"] for f in filas if f["host"].startswith("raro")))
+        self.assertEqual({f["alojado"] for f in filas}, {"AWS, EC2, eu-west-3"})
+        g, = xt.alojamientos(filas)
+        self.assertEqual((g["ip"], len(g["nombres"]), g["quitar"]), ("203.0.113.5", 8, 4))
+
+    def test_las_hojas(self):
+        w = xt.libro({"fecha": "17-12-2025", "dominios": [DOM], "tareas": [], "de_otros": 0, "vulnerabilidades": [], "sin_comprobar": [],
+                      "codigo_leido": "", "dns": xt.nombres_dns(self._informes())})
+        ws = w["Limpieza de DNS"]
+        self.assertEqual([ws.cell(row=5, column=c).value for c in (1, 2, 6, 7)], ["Borrar", "viejo.ejemplo.com", "203.0.113.5", "AWS, EC2, eu-west-3"])
+        self.assertEqual(w["Mapa DNS"].max_row, 4 + 8)
+        self.assertIn("Alojamiento", w.sheetnames)
+
+    def test_fechas(self):
+        w = openpyxl.Workbook()
+        self.assertEqual(xt._poner(w.active, 1, 1, xt._dia("17-06-2027")).number_format, "dd/mm/yyyy")
+        self.assertEqual(xt._dia("17-06-2027"), xt._dia("2027-06-17"))
+        self.assertEqual(xt._llano("caducó el 03-12-2026 y 2026-12-04"), "caducó el 03/12/2026 y 04/12/2026")
+
+    def test_sin_higiene_no_hay_hojas(self):
+        self.assertEqual(xt.nombres_dns({DOM: {"discovery": {"inventario": {"activos": []}}}}), [])
+
+
 class TestCertificadoExpuesto(unittest.TestCase):
     def test_no_se_pide_instalar_el_que_tiene_la_clave_en_el_codigo(self):
         def r(tipo, clave, *ev):

@@ -643,7 +643,7 @@ def escribir_carpeta(recs: List[Dict], destino: str, fecha: str, dominios: List[
         f"  recomendaciones_{fecha}.html   Arriba: qué hacer hoy, qué ha cambiado y qué no se ha podido comprobar.",
         "                                 Debajo, todas las acciones, con filtro por equipo.",
         *([f"  TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx",
-           "                                 El Excel para repartir: una hoja por equipo y otra con cada máquina o fichero."]
+           "                                 El Excel para repartir: tareas por equipo, limpieza de DNS y dónde está cada nombre."]
           if os.path.isfile(os.path.join(destino, f"TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx")) else []),
         "  00_TODAS.md                    Lo mismo en texto, para pegar en un ticket.",
         # Solo lo que de verdad se ha escrito.

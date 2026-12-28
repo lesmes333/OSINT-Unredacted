@@ -420,7 +420,7 @@ def _tarea(a: Dict) -> str:
 
 def _otros_html(outputs: str, destino: str, fecha: str, dominios: List[str]) -> str:
     """Los demás ficheros del día que existan, con enlace relativo."""
-    fijos = [(f"recomendaciones_{fecha}/TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx", "Excel de tareas", "una hoja para Sistemas y otra para Desarrollo"),
+    fijos = [(f"recomendaciones_{fecha}/TAREAS_SISTEMAS_Y_DESARROLLO_{fecha}.xlsx", "Excel de tareas", "tareas por equipo, limpieza de DNS y dónde está alojado cada nombre"),
              (f"recomendaciones_{fecha}/PERSONAS_A_AVISAR.md", "Personas a avisar", "a quién escribir y el mensaje ya redactado"),
              (f"recomendaciones_{fecha}/CODIGO_DE_LA_ORGANIZACION.md", "Código de la organización", "claves y ficheros sensibles en los repositorios"),
              (f"inventario_unificado_{fecha}/inventario_unificado_{fecha}.html", "Inventario", "todos los nombres y máquinas, uno por uno"),

@@ -306,6 +306,9 @@ retirarlo. Algún navegador salta solo a la buena, así que conviene comprobarlo
 
 - **Resumen**: cuántas tareas tiene cada equipo y por dónde empezar.
 - **Sistemas** y **Desarrollo**: una fila por tarea, con prioridad, qué hacer, fecha límite, estado y responsable.
+- **Limpieza de DNS**: los nombres para quitar o revisar, con el motivo, qué comprobar antes, a dónde apuntan y dónde están alojados; lista para quien lleve el DNS.
+- **Alojamiento**: cada máquina, balanceador o servicio, con los nombres que tiene.
+- **Mapa DNS** y **Certificados**: todos los nombres y todos los certificados, para buscar y filtrar.
 - **Detalle**: una fila por cada máquina, nombre o fichero que hay que tocar.
 - **Vulnerabilidades**: los fallos de los programas antiguos y a qué versión subir.
 - **Paso a paso**: cómo comprobar, arreglar y dar por hecha cada tarea.

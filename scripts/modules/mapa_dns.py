@@ -255,6 +255,47 @@ def _declarado(x: Dict, consultado: bool) -> str:
 # ============================================================
 # Filas
 # ============================================================
+# Lo que se puede quitar del DNS, de lo más claro a lo que hay que preguntar.
+LIMPIEZA = ("Borrar", "Pasar al DNS interno", "Redirigir o borrar", "Preguntar antes de borrar")
+
+
+def limpieza(codigo: str, x: Dict, a: Dict) -> str:
+    """Qué hacer con el nombre en una limpieza del DNS, o "" si no es candidato.
+
+    «Confirmar si se usa» mezcla nombres sin nada detrás con webs que funcionan y solo tienen un
+    nombre raro: aquí entran los primeros. Lo confirmado en uso no entra nunca."""
+    m = (x.get("motivo") or "").lower()
+    if x.get("en_uso"):
+        return ""
+    if codigo == "BORRAR":
+        return LIMPIEZA[0]
+    if codigo == "ARREGLAR" and "ip privada" in m:
+        return LIMPIEZA[1]
+    if x.get("www_de"):
+        return LIMPIEZA[2]
+    if codigo == "REVISAR" and (a.get("estado_web") in ("sin_backend", "sitio_por_defecto") or "no responde a nada" in m):
+        return LIMPIEZA[3]
+    return ""
+
+
+def antes_de_quitar(que: str, x: Dict, a: Dict) -> str:
+    """Qué hay que comprobar antes de tocar el registro, para no cortar algo que se usa."""
+    if que == LIMPIEZA[0]:
+        return "Avisar al equipo por si alguien lo usa. No se ha encontrado nada que dependa de él."
+    if que == LIMPIEZA[1]:
+        return "Crearlo primero en la zona interna: puede que lo usen máquinas de dentro."
+    if que == LIMPIEZA[2]:
+        return _mayus(x.get("accion") or "") + "."
+    if que != LIMPIEZA[3]:
+        return ""
+    if a.get("estado_web") == "sitio_por_defecto":
+        return ("Mirar en la máquina si recibe conexiones con ese nombre: una API o unos equipos conectados no se ven desde la web, "
+                "y al borrarlo se cortarían.")
+    if a.get("estado_web") == "sin_backend":
+        return "Preguntar si se está dando de alta. Si sobra, quitarlo también del código."
+    return "Mirar si la máquina existe todavía y para qué era."
+
+
 def construir(inventario: Dict, higiene: Dict, dominio: str = "") -> List[Dict]:
     """Una fila por nombre, con el veredicto en lenguaje llano."""
     dominio = dominio or higiene.get("dominio") or inventario.get("dominio", "")
@@ -285,6 +326,8 @@ def construir(inventario: Dict, higiene: Dict, dominio: str = "") -> List[Dict]:
                 "entorno": ENTORNOS.get(ent, _mayus(ent)) or "Sin determinar",
                 "donde": x.get("donde", "") if a.get("resuelve") or a.get("cnames") else "—",
                 "ip": x.get("ip", ""),
+                "cname": ((a.get("cnames") or [""])[0] or "").rstrip("."), "region": a.get("region") or "",
+                "limpieza": (quitar := limpieza(codigo, x, a)), "antes": antes_de_quitar(quitar, x, a),
                 "web": WEB.get(a.get("estado_web", ""), a.get("estado_web", "")),
                 "cert": cert, "cert_texto": cert["texto"],
                 "declarado": _declarado(x, consultado),
