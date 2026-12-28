@@ -1947,11 +1947,12 @@ def _de_correo(data: Dict, dominio: str) -> List[Dict]:
     ficha = _rec("correo_dns", f"correo_dns:{dominio}", resumen, ev, dominio, plazo=vale[0][1],
                  origen={"fuente": "correo_dns", "dominio": dominio, "controles": sorted(niveles)},
                  elementos=list(niveles), niveles=niveles, marcas=marcas)
-    if not serios and correo.get("suplantable") == "no":
+    if not serios and correo.get("suplantable") in ("no", "en_parte"):
         # Con el correo ya protegido, el título general contradiría a la primera evidencia.
         ficha["titulo"] = "Mejoras menores en la protección del correo"
-        ficha["por_que"] = ("El dominio ya está protegido contra la suplantación. Lo que falta cifra mejor el "
-                                   "correo que llega y avisa cuando algo falla: suma, pero no corre prisa.")
+        ficha["por_que"] = ("El dominio ya está protegido contra la suplantación. " if correo["suplantable"] == "no" else
+                            "Los correos que suplanten al dominio ya van a no deseados. ") + \
+            "Lo que falta refuerza esa protección, cifra mejor el correo que llega o avisa cuando algo falla: suma, pero no corre prisa."
     return [ficha]
 
 

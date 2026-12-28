@@ -142,7 +142,9 @@ class NoTranquilizarSinMirar(unittest.TestCase):
         menor = ficha("Baja", "no")
         self.assertEqual(menor["titulo"], "Mejoras menores en la protección del correo")
         self.assertIn("ya está protegido", rec.a_html([{**menor, "n": 1}], "01-01-2026", ["ejemplo.com"]))
+        self.assertIn("ya van a no deseados", ficha("Baja", "en_parte")["por_que"])
         self.assertIn("no está bien protegido", ficha("Alta", "si")["titulo"])
+        self.assertIn("no está bien protegido", ficha("Alta", "en_parte")["titulo"])
         self.assertIn("no está bien protegido", ficha("Baja", "si")["titulo"])
 
 
