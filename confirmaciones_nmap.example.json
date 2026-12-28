@@ -1,0 +1,12 @@
+[
+  {
+    "ip": "203.0.113.20",
+    "proto": "tcp",
+    "puerto": 16379,
+    "servicio": "redis",
+    "producto": "Redis",
+    "criticidad": "CRÍTICO",
+    "motivo": "base de datos sin contraseña expuesta a Internet (confirmado con una petición real)",
+    "evidencia": "evidencia_redis.txt"
+  }
+]

@@ -1,0 +1,34 @@
+{
+  "nombre": "Ejemplo: nombre del incidente",
+  "desde": "2026-01-15",
+  "terminos": [
+    "AcmeChecker",
+    "acme checker",
+    "acme config",
+    "acme combo",
+    "acme accounts"
+  ],
+  "correos": [
+    "cuenta.sospechosa@ejemplo.org"
+  ],
+  "usuarios": [
+    "alias_del_actor"
+  ],
+  "ips": [
+    "203.0.113.10",
+    "198.51.100.27"
+  ],
+  "ja3": [
+    "0123456789abcdef0123456789abcdef"
+  ],
+  "dominios": [
+    "ejemplo.com",
+    "app.ejemplo.com"
+  ],
+  "contexto_obligatorio": {
+    "acme combo": ["ejemplo.com", "cuenta"]
+  },
+  "descartar": [
+    {"canal": "acme_cocinas", "motivo": "tienda homónima", "fecha": "2026-01-15"}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "_comentario": "Copia este fichero a ajustes_locales.json (está en .gitignore). Todo es opcional y se suma a los catálogos de la herramienta.",
+  "puertos": {
+    "12345": ["servicio propio de ejemplo", "alto"]
+  },
+  "busquedas_fraude": ["cupón gratis"],
+  "contexto_fraude": ["cupón gratis"],
+  "piezas_de_nombres": ["tienda"],
+  "plantillas_de_nombres": ["tienda-{c}", "{c}-tienda"],
+  "excluir_de_tecnologias": ["fotos."]
+}

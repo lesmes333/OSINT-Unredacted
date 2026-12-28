@@ -1,0 +1,11 @@
+{
+  "_comentario": "Copia este fichero a infra_conocida.json (está en .gitignore) y rellena las IPs de TU infraestructura: balanceadores, VMs, salidas NAT… 'tipo' = balanceador marca las IPs compartidas cuya respuesta por defecto se usa para detectar DNS huérfanos. 'entorno' (produccion|preproduccion|desarrollo) corrige la clasificación por nombre.",
+  "ips": {
+    "203.0.113.10": {"nombre": "Balanceador de producción",  "entorno": "produccion", "tipo": "balanceador", "proveedor": "AWS", "dominio": "ejemplo.com"},
+    "203.0.113.20": {"nombre": "Balanceador de pruebas", "entorno": "desarrollo", "tipo": "balanceador", "proveedor": "AWS", "dominio": "ejemplo.com"},
+    "198.51.100.5": {"nombre": "Servidor de la intranet",          "entorno": "produccion", "tipo": "vm",          "proveedor": "Hetzner"}
+  },
+  "rangos": {
+    "192.0.2.0/24": {"nombre": "Red de oficinas (salida NAT)", "entorno": "produccion", "tipo": "red"}
+  }
+}

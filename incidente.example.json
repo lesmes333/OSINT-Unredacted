@@ -1,0 +1,22 @@
+{
+  "ip": "203.0.113.20",
+  "fqdn": "devel.ejemplo.com",
+  "fecha": "01-01-2026",
+  "resumen": "Qué pasó, en dos líneas.",
+  "puertos_verificar": [
+    [
+      6379,
+      "tcp",
+      "Redis sin autenticación"
+    ],
+    [
+      22,
+      "tcp",
+      "SSH: debía quedar restringido a la VPN"
+    ]
+  ],
+  "iocs": {
+    "Dominio": "malo.ejemplo.net",
+    "Fichero": "/tmp/x"
+  }
+}

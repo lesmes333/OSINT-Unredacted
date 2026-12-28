@@ -1,0 +1,95 @@
+# Entorno virtual
+# (sin barra final: también si son enlaces simbólicos)
+venv
+env/
+ENV/
+.ruff_cache/
+
+# Archivos Python
+__pycache__/
+*.pyc
+*.pyo
+
+# API keys (importante: no subir tus claves reales)
+.env
+.env.*
+!.env.example
+
+# Sesión de Telegram (MTProto/Telethon): equivale a una CREDENCIAL de la cuenta.
+# NUNCA subir. Por defecto vive en outputs/.telegram/ (ya cubierto por outputs/),
+# pero se ignora explícitamente por si se cambia TELEGRAM_SESSION a otra ruta.
+*.session
+*.session-journal
+telegram_canales.json
+
+# Direcciones .onion verificadas del operador (volátiles, no se comparten)
+# El formato de ejemplo está en darkweb_onions.example.json (ese SÍ se versiona).
+darkweb_onions.json
+darkweb_onions.local.json
+
+# Directorios .onion semilla extra del operador (dark.fail, Daunt…) — también volátiles.
+# El formato de ejemplo está en darkweb_seeds.example.json (ese SÍ se versiona).
+darkweb_seeds.json
+darkweb_seeds.local.json
+
+# Resultados generados (los informes se guardan en outputs/)
+outputs
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+informe_*.html
+informe_*.md
+activos_*.json
+subdominios_*.csv
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
+*.log
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+
+# Directorio de wappalyzer-next (se clona aparte)
+scripts/wappalyzer-next/
+# Fuente de verdad interna de la organización (NO se versiona):
+#  - infra_conocida.json: IPs de balanceadores/VMs propias (formato en infra_conocida.example.json)
+#  - dns_zones/: exportaciones de las zonas DNS (Route 53…). Se versionan solo el README y el .example
+infra_conocida.json
+# Puertos, palabras y nombres propios de la organización (ajustes_locales.example.json)
+ajustes_locales.json
+dns_zones/*
+!dns_zones/README.md
+!dns_zones/*.example
+
+# Lista de dominios propios y dominios parecidos ya revisados
+targets.txt
+dominios_parecidos_revisados.txt
+
+# Datos internos de la organización que usan los informes (formato en los *.example.json)
+incidente.json
+confirmaciones_nmap.json
+# Lista de vigilancia (términos, correos, IP y huellas de un incidente): datos internos.
+# El formato está en vigilancia.example.json (ese SÍ se versiona).
+vigilancia.json
+vigilancia.*.json
+!vigilancia.example.json
+# Listas de correos a comprobar (--emails-file): datos personales
+cuentas_*.csv
+correos_*.csv
+cuentas_*.txt
+correos_*.txt
+cuentas_*.xlsx
+correos_*.xlsx
+# Términos privados que los hooks de scripts/hooks/ no dejan subir (uno por línea)
+.privado.txt
+
+# Script de mantenimiento de la máquina del operador (no forma parte de la herramienta)
+update_and_fix.sh
+
+# Copias y propuestas que escribe --heal-onions
+darkweb_onions.json.bak*
+darkweb_onions.suggested.json

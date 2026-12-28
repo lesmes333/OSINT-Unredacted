@@ -1,0 +1,57 @@
+# Pruebas, errores de código y dependencias con fallos conocidos.
+# Sin secretos y sin permisos de escritura: las pruebas no usan la red ni ninguna clave.
+name: Pruebas
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Cada lunes: un aviso de seguridad nuevo puede afectar a versiones ya fijadas.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --require-hashes -r requirements.lock.txt
+      - run: python -m pip check
+      - run: python scripts/pruebas.py
+
+  codigo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ficheros internos o secretos en el repositorio
+        run: python scripts/hooks/comprobar.py arbol
+      - name: Sintaxis de los scripts de shell
+        run: bash -n install.sh && for h in pre-commit commit-msg pre-push; do sh -n "scripts/hooks/$h"; done
+      - run: python -m pip install ruff==0.17.8 pip-audit==2.10.1
+      # Solo errores de verdad (sintaxis, nombres sin definir, comparaciones imposibles);
+      # el estilo no bloquea.
+      - run: ruff check --isolated --select E9,F63,F7,F82 .
+      - name: Dependencias con fallos conocidos
+        run: pip-audit --require-hashes --disable-pip -r requirements.lock.txt

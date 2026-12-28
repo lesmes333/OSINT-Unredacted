@@ -1,0 +1,9 @@
+#!/bin/sh
+# Antes de crear el commit: comprueba que no se publican datos internos ni secretos.
+# Lo instala install.sh (o install.sh --solo-hooks). Detalle en scripts/hooks/comprobar.py.
+aqui=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+command -v python3 >/dev/null 2>&1 || {
+    echo "BLOQUEADO: falta python3 y no se puede comprobar si hay datos internos." >&2
+    exit 1
+}
+exec python3 "$aqui/comprobar.py" preparado

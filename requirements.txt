@@ -1,0 +1,66 @@
+# =====================================================================
+#  OSINT-Unredacted: dependencias directas de Python
+#
+#  Aquí van los MÍNIMOS que se aceptan. Las versiones exactas con las que se
+#  prueba la herramienta, con sus huellas, están en requirements.lock.txt, que es
+#  lo que instala install.sh:
+#      pip install --require-hashes -r requirements.lock.txt
+#  Cómo se regenera el fichero de bloqueo: docs/OPERACION.md
+#
+#  Python 3.11.5 o superior (probado en 3.12 y 3.14). Con 3.9 y 3.10 pip solo
+#  encuentra versiones de dnspython y soupsieve con fallos conocidos.
+# =====================================================================
+
+# ---------------------------------------------------------------------
+#  OBLIGATORIAS: la herramienta no arranca sin ellas
+# ---------------------------------------------------------------------
+requests>=2.32.4             # Cliente HTTP base
+PySocks>=1.7.1               # Soporte SOCKS5 para enrutar peticiones por Tor
+urllib3>=2.8.0,<3            # Reintentos HTTP. < 2.8.0: tres avisos (GHSA-vxq7-64xx-v4gw…)
+beautifulsoup4>=4.12.3       # Parseo de HTML (dark web, scraping); usa html.parser
+python-dotenv>=1.0.1         # Carga de las API keys desde el archivo .env
+dnspython>=2.9.2             # Consultas DNS. < 2.9.2: consumo de CPU y memoria con respuestas hostiles
+python-whois>=0.9.4          # Datos WHOIS del dominio
+rich>=13.7.1                 # Interfaz visual de terminal (tablas, colores, paneles)
+openpyxl>=3.1.5              # Excel por dominio (mapa_dns.py) y resumen conjunto (resumen_dns.py)
+
+# Indirectas: solo se listan para no aceptar versiones con fallos conocidos.
+certifi>=2026.10.18          # autoridades de certificación (retira emSign, comprometidas)
+soupsieve>=4.0.0             # la usa beautifulsoup4
+
+# ---------------------------------------------------------------------
+#  OPCIONALES: habilitan o mejoran fases concretas.
+#  Sin ellas la herramienta funciona, pero esas funciones se omiten.
+# ---------------------------------------------------------------------
+nvdlib>=0.7.9                # Fase 2.5: búsqueda de CVEs en la API del NVD
+osint-darkweb-pkg==0.1.0     # Fase 4: 17 buscadores .onion más. Versión fija a propósito: es un
+                             # paquete pequeño de autor sin identificar; no aceptar otra sin leerla.
+
+playwright>=1.48.0           # Fase 4 (dark web): navegar Ahmia .onion vía Tor con JS
+                             # Después de pip install: ejecuta `playwright install firefox`
+                             # (Chromium puede no descargar en entornos con red restringida)
+
+telethon>=1.37.0             # Fase 4 (dark web): API de cliente de Telegram (MTProto).
+                             # Permite buscar en el histórico COMPLETO de canales de
+                             # filtraciones y DESCUBRIR canales nuevos con un número real.
+                             # Requiere TELEGRAM_API_ID/TELEGRAM_API_HASH en .env y un
+                             # login único: `python main.py --telegram-setup`.
+                             # Sin ella, Telegram cae a la vista web pública (t.me/s/).
+pyasn1>=0.6.5                # indirecta de telethon; < 0.6.5: cuatro avisos altos
+
+# Retiradas: censys, pandas y lxml. Ningún fichero del proyecto las
+# importa (Censys se consulta por HTTP y el HTML se lee con html.parser), y con numpy
+# ocupaban unos 130 MB. Quien las tenga puede quitarlas con pip uninstall.
+
+# =====================================================================
+#  NOTA: herramientas y servicios que NO se instalan con pip (ver README):
+#    · Docker + wappalyzer-next  → fingerprinting de tecnologías
+#    · Tor (servicio en 127.0.0.1:9050) → monitorización de dark web vía --tor
+#    · subfinder (binario Go)    → descubrimiento extra de subdominios
+#    · searchsploit / exploitdb  → correlación con exploits de Exploit-DB
+#
+#  APIs de pago opcionales (configurar en .env):
+#    · Pastebin Pro ($8.95/mes)  → PASTEBIN_API_KEY  → feed real-time de pastes
+#    · Intelligence X (pago)    → INTELX_API_KEY     → dark web + pastes históricos
+#    · Have I Been Pwned (pago) → HIBP_API_KEY        → brechas de emails
+# =====================================================================
