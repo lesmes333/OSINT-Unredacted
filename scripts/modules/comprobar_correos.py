@@ -39,7 +39,7 @@ from urllib.parse import quote
 
 import requests
 
-from .utils import escribir_atomico, get_logger, ocultar_secretos
+from .utils import escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
 from . import estado, rotacion, vigilancia as vig
 from .personas import espera_429
 
@@ -618,7 +618,7 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
         try:
             res, sin = fn(cs, nota)
         except Exception as e:  # noqa: BLE001
-            nota["motivo"] = f"error: {ocultar_secretos(e)[:100]}"
+            nota["motivo"] = f"error: {motivo_de_red(e, 100)}"
             res, sin = {}, list(cs)
         sin_comprobar.pop(nombre, None)
         motivos.pop(nombre, None)

@@ -277,7 +277,7 @@ def construir(inventario: Dict, higiene: Dict, dominio: str = "") -> List[Dict]:
                 "dominio": dominio, "host": x["host"], "codigo": codigo,
                 "que_hacer": ESTADOS[codigo][1], "prioridad": prioridad,
                 "frase": frase, "accion": que,
-                "entorno": ENTORNOS.get(ent, _mayus(ent)),
+                "entorno": ENTORNOS.get(ent, _mayus(ent)) or "Sin determinar",
                 "donde": x.get("donde", "") if a.get("resuelve") or a.get("cnames") else "—",
                 "ip": x.get("ip", ""),
                 "web": WEB.get(a.get("estado_web", ""), a.get("estado_web", "")),

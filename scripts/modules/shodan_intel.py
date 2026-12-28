@@ -28,7 +28,7 @@ import socket
 from typing import Dict, List, Optional
 
 from . import estado
-from .utils import get_logger, make_session, ocultar_secretos
+from .utils import get_logger, make_session, motivo_de_red, ocultar_secretos
 
 log = get_logger()
 
@@ -243,7 +243,7 @@ class ShodanIntel:
                         "message": "Clave API de Shodan inválida"}
             return {"status": "error", "code": r.status_code, "message": f"api-info: HTTP {r.status_code}"}
         except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": ocultar_secretos(e)}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     def host_count(self, query: str) -> Optional[int]:
         """Nº de resultados de una búsqueda. GRATIS (no consume créditos)."""
@@ -287,7 +287,7 @@ class ShodanIntel:
                 return {"status": "error", "error_type": "quota", "message": "Cuota agotada"}
             return {"status": "error", "code": r.status_code, "message": f"HTTP {r.status_code}"}
         except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": ocultar_secretos(e)}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     def host_lookup(self, ip: str) -> Dict:
         """
@@ -309,7 +309,7 @@ class ShodanIntel:
                             "vulns": [], "services": [], "message": "Shodan no tiene datos de esta IP"}
                 motivo = "cuota agotada" if r.status_code == 429 else f"HTTP {r.status_code}"
             except Exception as e:  # noqa: BLE001
-                motivo = ocultar_secretos(e)[:120]
+                motivo = motivo_de_red(e, 120)
         res = self.internetdb(ip)
         if motivo:
             # InternetDB da puertos y CVE, pero no productos ni versiones.
@@ -340,7 +340,7 @@ class ShodanIntel:
                         "message": "Shodan no tiene datos de esta IP"}
             return {"status": "error", "code": r.status_code, "ip": ip, "message": f"InternetDB: HTTP {r.status_code}"}
         except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": ocultar_secretos(e), "ip": ip}
+            return {"status": "error", "message": motivo_de_red(e, 300), "ip": ip}
 
     # -------- orquestación por dominio --------
     def run_domain(self, domain: str, max_hosts: int = 12) -> Dict:

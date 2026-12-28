@@ -64,7 +64,7 @@ def _accion(r: Dict, guia: Dict) -> Dict:
     if r["tipo"].startswith("cert") or r["tipo"].startswith("clave_"):
         objeto = objeto.partition(":")[0]
     return {"n": r["n"], "id": r["clave"], "tipo": r["tipo"], "titulo": limpio(r["titulo"]), "objeto": objeto,
-            "que_pasa": limpio(re.sub(r"\s*\[sin comprobar desde [^\]]*\]", "", r["resumen"])), "por_que_importa": limpio(guia["por_que"]), "plazo": r["plazo"],
+            "que_pasa": limpio(re.sub(r"\s*\[sin comprobar desde [^\]]*\]", "", r["resumen"])), "por_que_importa": limpio(r.get("por_que") or guia["por_que"]), "plazo": r["plazo"],
             "vencida": bool(s.get("vencida")), "dias_abierta": s.get("dias"), "nueva": bool(s.get("nueva")),
             "estado": s.get("estado") or "abierto", "sin_comprobar_desde": s.get("sin_comprobar_desde") or "",
             "responsable": s.get("responsable") or "", "tique": s.get("tique") or "", "nota": limpio(s.get("nota") or ""),
@@ -160,7 +160,8 @@ def _titular(hoy: int, vencidas: int, total: int) -> str:
 
 
 def construir(recs: List[Dict], informes: Dict[str, Dict], fecha: str, guias: Dict, plazos, cobertura, portada: Dict = None,
-              seguimiento: Dict = None, personas: List[Dict] = None, clientes: List[Dict] = None) -> Dict:
+              seguimiento: Dict = None, personas: List[Dict] = None, clientes: List[Dict] = None,
+              nota_personas: str = "") -> Dict:
     """Todo lo que cuentan las tres versiones. `cobertura` es la función que lee de un
     informe qué fuentes contestaron."""
     p, seg = portada or {}, seguimiento or {}
@@ -186,7 +187,8 @@ def construir(recs: List[Dict], informes: Dict[str, Dict], fecha: str, guias: Di
             "maquinas": maquinas, "vulnerabilidades": vulns, "fuentes": fuentes,
             "personas": [{"correo": q["correo"], "nombre": q.get("nombre") or "",
                           "motivos": [limpio(m["que"]) + (f" ({fechas(m['fecha'])})" if m.get("fecha") else "") for m in q["motivos"]]}
-                         for q in personas or []]}
+                         for q in personas or []],
+            "nota_personas": "" if personas else nota_personas}
 
 
 # ============================================================
@@ -237,7 +239,8 @@ def para_ia_md(mod: Dict) -> str:
            + ", ".join(f"{n} {p}" for p, n in c["por_plazo"].items() if n) + ").",
            f"- Con el plazo pasado, además de las de hoy: {c['con_retraso']}.",
            f"- Fuentes: {c['fuentes_ok']} de {c['fuentes']} contestaron del todo.",
-           f"- Personas de la organización a avisar: {c['personas_a_avisar']}. Cuentas de clientes robadas: {c['cuentas_de_clientes']}.", "",
+           f"- Personas de la organización a avisar: {c['personas_a_avisar']}. Cuentas de clientes robadas: {c['cuentas_de_clientes']}."
+           + (f" {mod['nota_personas']}" if mod.get("nota_personas") else ""), "",
            "## Cada dominio", ""]
     out += _tabla_md(["dominio", "nombres", "responden", "nombres en riesgo alto o crítico", "certificados con problemas", "CVE",
                       "cuentas de clientes robadas", "tareas", "tareas HOY", "correo"],

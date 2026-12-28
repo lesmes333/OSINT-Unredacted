@@ -20,7 +20,7 @@ from html import unescape
 from typing import Dict, List, Optional
 
 from . import estado
-from .utils import get_logger, make_session, ocultar_secretos, run_parallel
+from .utils import get_logger, make_session, motivo_de_red, run_parallel
 
 log = get_logger()
 
@@ -99,7 +99,7 @@ class IncibeCert:
                 raise ValueError("el feed no trae ninguna vulnerabilidad reconocible")
             log.debug(f"    [+] INCIBE feed: {len(index)} vulnerabilidades en alerta temprana")
         except Exception as e:  # noqa: BLE001
-            self.feed_fallo = f"feed de INCIBE-CERT: {ocultar_secretos(e)[:120]}"
+            self.feed_fallo = f"feed de INCIBE-CERT: {motivo_de_red(e, 120)}"
             log.warning(f"    [!] No se pudo leer el {self.feed_fallo}")
 
         self.consulta = estado.consulta(estado.NO_COMPROBADO if self.feed_fallo else estado.OK, self.feed_fallo)

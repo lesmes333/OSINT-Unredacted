@@ -34,7 +34,7 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
 from scripts.modules import hallazgos as hz, informe_unico, recomendaciones as rec  # noqa: E402
-from scripts.modules.utils import ocultar_secretos  # noqa: E402
+from scripts.modules.utils import motivo_de_red  # noqa: E402
 
 _RE_CARPETA = re.compile(r"^(?P<dom>.+)_(?P<fecha>\d{2}-\d{2}-\d{4})_(?P<hora>\d{2}h\d{2})$")
 # Días anteriores que se leen la primera vez, para que lo que ya se sabía no salga como nuevo.
@@ -192,7 +192,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
     try:
         _poner_sin_vigilar(informes, pasadas, _codigo_en(codigo, _momento(informes, fecha)))
     except (KeyError, TypeError, ValueError, AttributeError) as e:
-        avisos.append(f"No se han podido buscar dominios sin vigilar ({ocultar_secretos(e)[:120]}).")
+        avisos.append(f"No se han podido buscar dominios sin vigilar ({motivo_de_red(e, 120)}).")
     historico = intel_store.primera_vez_puertos(outputs)
     listas: List[List[Dict]] = []
     personas: Dict[str, Dict] = {}
@@ -222,7 +222,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
             listas.append(rec.desde_comprobacion(cc))
             de_lista = mod_cc.personas_de_lista(cc)
         except (OSError, ValueError, KeyError, TypeError) as e:
-            avisos.append(f"La comprobación de correos del día existe pero no se puede leer ({ocultar_secretos(e)[:120]}): "
+            avisos.append(f"La comprobación de correos del día existe pero no se puede leer ({motivo_de_red(e, 120)}): "
                           f"faltan sus clientes a avisar.")
     recs = sin_seguimiento = rec.fusionar(listas)
 
@@ -248,7 +248,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
         # Un fallo del seguimiento no puede dejar a todos los dominios sin lista de tareas.
         est, recs, seg = None, rec.ordenar(sin_seguimiento), {}
         avisos.append(f"Sin seguimiento de hallazgos, el fichero no se ha tocado: algo de hallazgos.json no se puede "
-                      f"usar ({type(e).__name__}: {ocultar_secretos(e)[:120]}).")
+                      f"usar ({type(e).__name__}: {motivo_de_red(e, 120)}).")
     seg = {**seg, "avisos": avisos + list(seg.get("avisos") or [])}
 
     if not codigo:
@@ -271,11 +271,11 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool) -> Dict:
         # Con --destino es una prueba: va dentro de esa carpeta y no se toca el enlace al último.
         rutas += informe_unico.escribir(
             informe_unico.construir(recs, informes, fecha, rec.GUIAS, rec.PLAZOS, rec.cobertura, portada=portada, seguimiento=seg,
-                                    personas=lista_personas, clientes=clientes),
+                                    personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion)),
             outputs, os.path.join(outputs, f"informe_{fecha}") if confirmar else os.path.join(destino, "informe"),
             ultimo=confirmar and _es_el_ultimo(pasadas, fecha))
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
-        seg["avisos"].append(f"No se ha podido escribir el informe único ({type(e).__name__}: {ocultar_secretos(e)[:120]}).")
+        seg["avisos"].append(f"No se ha podido escribir el informe único ({type(e).__name__}: {motivo_de_red(e, 120)}).")
     if confirmar and est is not None:
         hz.guardar(outputs, est)
     return {"status": "ok", "destino": destino, "total": len(recs), "rutas": rutas,

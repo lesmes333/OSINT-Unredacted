@@ -41,7 +41,7 @@ import ipaddress
 import os
 import re
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence
 
 from . import estado
 from .asset_inventory import resolve_host

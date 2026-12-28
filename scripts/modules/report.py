@@ -97,7 +97,7 @@ _ENTORNO = {"produccion": "producción", "preproduccion": "preproducción"}
 
 
 def _entorno(x: Any) -> str:
-    return _ENTORNO.get(str(x or ""), str(x or ""))
+    return _ENTORNO.get(str(x or ""), str(x or "")) or "sin determinar"
 
 
 def _titulo_web(x: Dict) -> str:
@@ -998,7 +998,7 @@ class Informe:
             motivos.append(f"CVE que Shodan deduce por la versión, sin confirmar: {_lista(a['cve_sin_confirmar'], 5)}")
         host = [Cod(a.get("host", ""))] + ([Eti("nuevo", "high")] if a.get("es_nuevo") else [])
         return [Lin(Jun(host[0], *([" ", host[1]] if len(host) > 1 else [])), Gris(meta)),
-                Eti(_entorno(ent.get("entorno")), "high" if ent.get("no_productivo") else "low"),
+                Eti(_entorno(ent.get("entorno")) + (" (supuesto)" if ent.get("supuesto") else ""), "high" if ent.get("no_productivo") else "low"),
                 Lin(a.get("proveedor", ""), *[Gris(x) for x in (a.get("servicio_cloud")
                                                                 if a.get("servicio_cloud") != a.get("proveedor")
                                                                 else "", a.get("infra_conocida"),
@@ -1892,7 +1892,7 @@ class Informe:
                   if k not in _d(self.disc.get("dns_records"))]
         w = _d(self.disc.get("whois"))
         nombres = (("registrar", "Registrador"), ("creation_date", "Creado"), ("expiration_date", "Caduca"),
-                   ("name_servers", "Servidores DNS"), ("emails", "Correos"))
+                   ("name_servers", "Servidores DNS"), ("emails", "Correos"), ("fuente", "Leído por"))
         cw = consulta_de(w) if "consulta" in w or "error" in w or not w else estado.consulta(estado.OK)
         return Seccion("dns", "Registros DNS y WHOIS", [
             Tabla(["Tipo", "Valores"], filas) if filas

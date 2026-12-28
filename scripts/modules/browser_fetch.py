@@ -47,7 +47,7 @@ import threading
 from queue import Queue
 from typing import Optional
 
-from .utils import get_logger, ocultar_secretos
+from .utils import get_logger, motivo_de_red
 
 log = get_logger()
 
@@ -266,7 +266,7 @@ class BrowserFetcher:
                 finally:
                     page.close()
             except Exception as e:  # noqa: BLE001
-                box["error"] = ocultar_secretos(e)[:300]
+                box["error"] = motivo_de_red(e, 300)
             finally:
                 box["event"].set()
 

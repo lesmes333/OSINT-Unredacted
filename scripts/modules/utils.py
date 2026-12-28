@@ -15,6 +15,7 @@ Incluye:
 import logging
 import os
 import re
+import socket
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeout
@@ -299,3 +300,15 @@ def ocultar_secretos(texto) -> str:
         if len(valor) >= 8 and re.search(r"(KEY|TOKEN|SECRET|PASSWORD|_PAT|API_HASH|WEBHOOK)$", nombre):
             s = s.replace(valor, "***")
     return s
+
+
+def motivo_de_red(e: Exception, largo: int = 80) -> str:
+    """Error de red en pocas palabras, sin la URL completa (puede llevar claves)."""
+    texto = str(e).lower()
+    if isinstance(e, requests.exceptions.Timeout) or (isinstance(e, TimeoutError) and (not texto or "timed out" in texto)):
+        return "tiempo agotado"
+    if isinstance(e, requests.exceptions.SSLError):
+        return "certificado no válido (¿inspecciona el HTTPS tu red?)" if "certificate_verify" in texto else "fallo de cifrado (TLS)"
+    if isinstance(e, (requests.exceptions.ConnectionError, ConnectionError, socket.gaierror)):
+        return "tiempo agotado" if "timed out" in texto else "sin conexión"
+    return ocultar_secretos(e)[:largo]

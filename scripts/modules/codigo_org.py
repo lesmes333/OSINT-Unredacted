@@ -59,7 +59,7 @@ import requests
 
 from . import estado
 from .github_org import sin_comodines
-from .utils import escribir_atomico, ocultar_secretos
+from .utils import escribir_atomico, motivo_de_red, ocultar_secretos
 
 log = logging.getLogger("osint")
 
@@ -506,7 +506,7 @@ class CodigoOrg:
             try:
                 r = self._get(f"{API}/repos/{self.org}/{nombre}/commits", params={"per_page": 100, "page": pagina})
             except (requests.RequestException, RuntimeError) as e:
-                return correos, ocultar_secretos(e)[:120]
+                return correos, motivo_de_red(e, 120)
             if r.status_code == 409:          # repositorio vacío
                 return correos, ""
             if r.status_code != 200:
@@ -643,7 +643,7 @@ class CodigoOrg:
         try:
             metas = self.repos()
         except (requests.RequestException, ValueError) as e:
-            raise RuntimeError(ocultar_secretos(e)[:200]) from None
+            raise RuntimeError(motivo_de_red(e, 200)) from None
         almacen = self._cargar_repos()
         dominios = sorted({d.lower() for d in dominios} | (set() if completo else set(almacen.get("dominios") or [])))
         almacen["dominios"], almacen["total_repos"] = dominios, len(metas)
@@ -701,7 +701,7 @@ class CodigoOrg:
             cuenta = self._leer_repo(nombre, dominios, datos, vacio=not meta.get("size"))
             error = ""
         except Exception as e:  # noqa: BLE001
-            cuenta, error = dict(_CUENTA_VACIA), ocultar_secretos(e)[:160] or type(e).__name__
+            cuenta, error = dict(_CUENTA_VACIA), motivo_de_red(e, 160) or type(e).__name__
         if error and previo and previo.get("datos"):
             # Se conserva la lectura anterior, con su fecha.
             previo.update(ficha, error=error, intentado=ahora)
@@ -745,7 +745,7 @@ class CodigoOrg:
             try:
                 metas = self.repos()
             except (requests.RequestException, ValueError) as e:
-                raise RuntimeError(ocultar_secretos(e)[:200]) from None
+                raise RuntimeError(motivo_de_red(e, 200)) from None
             almacen = self._json(self.ruta_historial)
             if almacen.get("org") != self.org:
                 almacen = {"org": self.org, "repos": {}}
@@ -783,7 +783,7 @@ class CodigoOrg:
                     continue
                 except Exception as e:  # noqa: BLE001
                     guardados[nombre] = {**previo, "hallazgos": previo.get("hallazgos") or [],
-                                         "error": ocultar_secretos(e)[:160] or type(e).__name__}
+                                         "error": motivo_de_red(e, 160) or type(e).__name__}
                 else:
                     # Lo hallado antes sigue en el historial aunque esta pasada no lo mire.
                     nuevo["hallazgos"] = _unir_hallazgos(previo.get("hallazgos") or [], nuevo["hallazgos"])

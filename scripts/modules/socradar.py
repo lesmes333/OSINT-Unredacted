@@ -51,7 +51,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import estado
 from .ioc_extractor import ocultar_credenciales
-from .utils import escribir_atomico, get_logger, make_session, ocultar_secretos
+from .utils import escribir_atomico, get_logger, make_session, motivo_de_red, ocultar_secretos
 
 log = get_logger()
 
@@ -188,7 +188,7 @@ class SocRadar:
             r = self.session.get(url, headers=self._headers(key_header),
                                  params=params or {}, timeout=timeout)
         except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
         if r.status_code == 200:
             try:
@@ -597,7 +597,7 @@ class SocRadar:
             r = self.session_creditos.request(metodo, f"{API_BASE}{path}", timeout=30, headers={
                 "api-key": self.advanced_api_key, "Accept": "application/json"}, **kw)
         except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
         if r.status_code == 402:
             return {"status": "advanced_key_required",
                     "message": "Requiere la Advanced API Key (SOCRADAR_ADVANCED_API_KEY)."}

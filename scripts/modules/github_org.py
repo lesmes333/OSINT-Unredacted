@@ -40,7 +40,7 @@ from typing import Dict, List, Optional, Tuple
 import requests
 
 from . import estado
-from .utils import escribir_atomico, ocultar_secretos
+from .utils import escribir_atomico, motivo_de_red
 
 log = logging.getLogger("osint")
 
@@ -278,7 +278,7 @@ class GithubOrg:
                 try:
                     self._refrescar_uno(d, domains)
                 except (requests.RequestException, RuntimeError, ValueError, KeyError, TypeError) as e:
-                    fallos[d] = ocultar_secretos(e)[:200]
+                    fallos[d] = motivo_de_red(e, 200)
                     previo = self._cache["dominios"].get(d)
                     if previo is not None:
                         previo["error"] = fallos[d]
@@ -381,7 +381,7 @@ class RefrescoEnSegundoPlano:
         try:
             self._hosts = self.gh.hosts(self.domains)
         except Exception as e:  # noqa: BLE001
-            self.error = ocultar_secretos(e)[:200]
+            self.error = motivo_de_red(e, 200)
 
     @property
     def terminado(self) -> bool:

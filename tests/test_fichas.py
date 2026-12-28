@@ -7,7 +7,6 @@ Sin red y con datos inventados (ejemplo.com, 203.0.113.x, 198.51.100.x).
 """
 
 import copy
-import json
 import os
 import sys
 import types

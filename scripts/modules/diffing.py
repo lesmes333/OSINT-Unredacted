@@ -25,7 +25,7 @@ import os
 import re
 from typing import Dict, List, Optional
 
-from .utils import get_logger, ocultar_secretos
+from .utils import get_logger, motivo_de_red, ocultar_secretos
 
 log = get_logger()
 
@@ -180,7 +180,7 @@ def compute(current_data: Dict, output_dir: str, dominio_slug: str) -> Dict:
         amenazas = cambios_amenazas.comparar(current_data, anteriores)
     except Exception as e:  # noqa: BLE001
         log.warning("   [!] No se han podido comparar las amenazas con el escaneo anterior: %s", ocultar_secretos(e))
-        amenazas = {"cambios": [], "bases": {}, "sin_referencia": [], "no_ejecutadas": [], "error": ocultar_secretos(e)[:200]}
+        amenazas = {"cambios": [], "bases": {}, "sin_referencia": [], "no_ejecutadas": [], "error": motivo_de_red(e, 200)}
 
     fotos = [_extract_snapshot(d) for d in anteriores]
     act = _extract_snapshot(current_data)

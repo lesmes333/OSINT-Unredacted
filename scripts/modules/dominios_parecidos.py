@@ -38,7 +38,7 @@ import dns.exception
 import dns.resolver
 import requests
 
-from . import estado
+from . import estado, rdap
 from .utils import escribir_atomico, get_logger, is_valid_domain
 
 log = get_logger()
@@ -241,18 +241,6 @@ def _ip_publica(ip: str) -> bool:
 # ============================================================
 # Fecha de alta (RDAP) y portada: opcionales
 # ============================================================
-def _servidores_rdap() -> Dict[str, str]:
-    """{terminación: URL} del registro oficial, según IANA."""
-    r = requests.get("https://data.iana.org/rdap/dns.json", timeout=20)
-    r.raise_for_status()
-    out = {}
-    for tlds, urls in r.json().get("services") or []:
-        seguras = [u for u in urls if u.startswith("https://")]
-        if seguras:
-            out.update({t.lower(): seguras[0].rstrip("/") for t in tlds})
-    return out
-
-
 def _fecha_alta(dominio: str, servidores: Dict[str, str]) -> str:
     """AAAA-MM-DD o "" si el registro no la publica o no contesta."""
     base = servidores.get(dominio.rsplit(".", 1)[-1])
@@ -460,7 +448,7 @@ def ejecutar(dominio: str, output_dir: str, propios: Iterable[str] = (), ips_pro
     if os.getenv("DOMINIOS_PARECIDOS_RDAP", "0").strip() == "1":
         faltan = [f for f in orden if not f["creado"]]
         try:
-            servidores = _servidores_rdap()
+            servidores = rdap.servidores()
             for f, fecha in zip(faltan[:maximo], _en_paralelo(lambda f: _fecha_alta(f["dominio"], servidores),
                                                               faltan[:maximo], 4)):
                 f["creado"] = fecha

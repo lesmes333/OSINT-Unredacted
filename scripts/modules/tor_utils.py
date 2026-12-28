@@ -31,7 +31,7 @@ from typing import Dict, Optional
 
 import requests
 
-from .utils import get_logger, ocultar_secretos
+from .utils import get_logger, motivo_de_red, ocultar_secretos  # noqa: F401 (se usa desde aquí)
 
 log = get_logger()
 
@@ -172,15 +172,6 @@ def jitter_sleep(base: float = 1.0, spread: float = 1.5) -> None:
     variación.
     """
     time.sleep(base + random.uniform(0, spread))
-
-
-def motivo_de_red(e: Exception) -> str:
-    """Error de red en pocas palabras, sin la URL completa (puede llevar claves)."""
-    if isinstance(e, requests.exceptions.Timeout):
-        return "tiempo agotado"
-    if isinstance(e, requests.exceptions.ConnectionError):
-        return "tiempo agotado" if "timed out" in str(e).lower() else "sin conexión"
-    return ocultar_secretos(e)[:80]
 
 
 def leer_con_tope(resp, limite_s: float, max_bytes: int = MAX_BYTES_PAGINA) -> bool:

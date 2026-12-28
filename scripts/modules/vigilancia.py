@@ -45,7 +45,7 @@ import requests
 
 from . import ajustes_locales, estado
 from .ioc_extractor import CLAVE_OCULTA, TEXTO_OCULTO, extract_iocs, ocultar_credenciales
-from .utils import escribir_atomico, get_logger, ocultar_secretos, run_parallel
+from .utils import escribir_atomico, get_logger, motivo_de_red, ocultar_secretos, run_parallel
 
 log = get_logger()
 
@@ -865,7 +865,7 @@ def _consultar_todos(fuente: str, items: List[Dict], cache: "Cache", tope: int, 
             except Exception as e:  # noqa: BLE001
                 seguidos += 1
                 cortada = getattr(e, "cortar", False) or seguidos >= FALLOS_SEGUIDOS
-                texto = str(e) if isinstance(e, _Rechazo) else f"error de red: {ocultar_secretos(e)[:80]}"
+                texto = str(e) if isinstance(e, _Rechazo) else f"error de red: {motivo_de_red(e, 80)}"
                 motivos.append(texto)
                 pendientes.append(t)
                 continue
@@ -1356,7 +1356,7 @@ def fuente_telegram(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[L
                 return hits, est
             fallo_cliente = f"la API de cliente falló ({ocultar_secretos(res.get('error') or res.get('status'))[:80]})"
     except Exception as e:  # noqa: BLE001
-        fallo_cliente = f"la API de cliente falló ({ocultar_secretos(e)[:80]})"
+        fallo_cliente = f"la API de cliente falló ({motivo_de_red(e, 80)})"
         hits = []
     if fallo_cliente:
         log.warning("   [!] Telegram: %s; se usa la vista web pública, que cubre mucho menos", fallo_cliente)
@@ -1496,7 +1496,7 @@ def enriquecer_ip(ip: str, cache: Cache = None) -> Dict:
                 return d
             out["sin_datos"].append(f"{nombre}: HTTP {r.status_code}")
         except Exception as e:  # noqa: BLE001
-            out["sin_datos"].append(f"{nombre}: {ocultar_secretos(e)[:50]}")
+            out["sin_datos"].append(f"{nombre}: {motivo_de_red(e, 50)}")
         return None
 
     k = os.getenv("ABUSEIPDB_API_KEY", "")
@@ -1676,7 +1676,7 @@ def comprobar_ja3(huellas: List[str], cache: Cache = None) -> Dict:
             if cache is not None:
                 cache.guardar("sslbl", "ja3", tabla)
         except Exception as e:  # noqa: BLE001
-            return _sin_lista(ocultar_secretos(e)[:50])
+            return _sin_lista(motivo_de_red(e, 50))
     out["tamano_lista"] = len(tabla)
     for h in huellas:
         if h.lower() in tabla:
@@ -1991,7 +1991,7 @@ def buscar(items: List[Dict], propios: List[str] = None, usar_tor: bool = True, 
         try:
             h, est = FUENTES[nombre](items, propios, ctx)
         except Exception as e:  # noqa: BLE001
-            h, est = [], _estado(nombre, [], [i["valor"] for i in items], "error", ocultar_secretos(e)[:120])
+            h, est = [], _estado(nombre, [], [i["valor"] for i in items], "error", motivo_de_red(e, 120))
         if est["estado"] == "omitida" and not usar_tor and "Tor" in est["motivo"]:
             est["consulta"] = estado.consulta(estado.OMITIDO, "no se pidió usar Tor")
         est["segundos"] = round(time.time() - t0, 1)
@@ -2095,7 +2095,7 @@ def ejecutar(lista: Dict, usar_tor: bool = True, cache_dir: str = None, pivot: b
         try:
             hechas[k] = fut.result()
         except Exception as e:  # noqa: BLE001
-            motivo = ocultar_secretos(e)[:120]
+            motivo = motivo_de_red(e, 120)
             log.warning("   [!] Vigilancia (%s): %s", k, motivo)
             hechas[k] = {**vacias[k], "consulta": estado.consulta(estado.NO_COMPROBADO, motivo)}
     res.update({"status": "ok", "nombre": lista.get("nombre", ""), "desde": lista.get("desde", ""),
@@ -2290,7 +2290,7 @@ def _volcar(resultado: Dict, output_dir: str, run_ts: Optional[str], grabar: boo
             for r in resultado.get("resumen") or []:
                 r["nuevas"] = por_termino.get(r["termino"].lower(), 0)
     except Exception as e:  # noqa: BLE001
-        motivo = ocultar_secretos(e)[:120]
+        motivo = motivo_de_red(e, 120)
     resultado["registro"] = {"estado": "error" if motivo else "ok", "motivo": motivo}
     if motivo:
         log.warning("   [!] Vigilancia: no se pudo guardar en intel.db (%s); no se sabe qué coincidencias son nuevas", motivo)

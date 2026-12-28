@@ -91,7 +91,7 @@ Opciones más usadas (la lista entera, en `python main.py -h`):
 | 0 | Terminado y con todos los informes escritos |
 | 1 | Terminado, pero falló o no acabó a tiempo un dominio, una fase o un informe |
 | 2 | Petición incorrecta: un valor no vale, no hay ningún dominio válido o no se puede leer el fichero de `-f` |
-| 3 | No se ha empezado: falta disco o dependencias |
+| 3 | No se ha empezado: falta disco, dependencias o salida a internet, o el DNS de la red miente |
 | 4 | No se ha empezado: hay otra ejecución en marcha sobre la misma carpeta |
 | 130 | Interrumpido con Ctrl+C |
 
@@ -155,6 +155,11 @@ inverso o el CNAME. El entorno (producción, preproducción, desarrollo) sale de
 - `INVENTARIO_FICHEROS_EXPUESTOS=1` pide `/.git/HEAD` y `/.env` a las webs propias, usen el 443 u otro puerto, y mira si
   publican `security.txt`. Apagado: puede hacer saltar el WAF.
   Un fichero hallado solo se da por retirado cuando se vuelve a pedir: sin la opción activa, la ficha sigue abierta.
+
+**Si tu red se mete por medio.** Antes de empezar se conecta con tres webs públicas (`www.iana.org`,
+`www.wikipedia.org` y `letsencrypt.org`). Si no llega a ninguna, no empieza. Si les firma el certificado alguien
+que ningún navegador conoce, es que la red inspecciona el HTTPS: los certificados que lleguen firmados por ese mismo
+nombre se dan por no comprobados, en vez de avisar de caducidades que no son del dominio. `COMPROBAR_RED=0` lo apaga.
 
 ### Higiene DNS
 
@@ -454,7 +459,7 @@ python scripts/pruebas.py              # todas; no usan red, Tor ni claves
 python scripts/pruebas.py informes     # solo un fichero
 ```
 
-La integración continua pasa lo mismo en Python 3.12 y 3.14, busca secretos en el repositorio y revisa las dependencias.
+La integración continua pasa lo mismo en Python 3.11, 3.12 y 3.14, busca secretos en el repositorio y revisa las dependencias.
 
 | Dónde | Qué hay |
 |---|---|

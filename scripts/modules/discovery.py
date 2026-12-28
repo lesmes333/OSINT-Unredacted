@@ -64,7 +64,7 @@ from .wordlists import (
 )
 
 from .active_check import ActiveChecker
-from .utils import (clean_subdomain, escribir_atomico, get_logger, make_session, ocultar_secretos,
+from .utils import (clean_subdomain, escribir_atomico, get_logger, make_session, motivo_de_red, ocultar_secretos,
                     run_named_parallel, run_parallel)
 
 log = get_logger()
@@ -1580,7 +1580,7 @@ class PassiveDiscovery:
             try:
                 candidatos, nuevos = fn()
             except Exception as e:  # noqa: BLE001
-                motivo = ocultar_secretos(e)[:200]
+                motivo = motivo_de_red(e, 200)
                 self.source_status[clave] = f"error: {motivo}"
                 self.consulta_pasos[clave] = estado.consulta(estado.NO_COMPROBADO, f"error: {motivo}")
                 self._sumar_tanda(clave, *previa)
@@ -1647,10 +1647,10 @@ class PassiveDiscovery:
             servidores = w.name_servers or []
             if isinstance(servidores, str):  # con un solo servidor no viene en lista
                 servidores = servidores.split()
-            vacio = not (w.registrar or w.creation_date or w.expiration_date or servidores)
+            if not (w.registrar or w.creation_date or w.expiration_date or servidores):
+                return self._registro_por_rdap("el servidor WHOIS no devolvió datos")
             return {
-                "consulta": (estado.consulta(estado.NO_COMPROBADO, "el servidor WHOIS no devolvió datos")
-                             if vacio else estado.consulta(estado.OK)),
+                "consulta": estado.consulta(estado.OK),
                 "registrar": str(w.registrar) if w.registrar else "No disponible",
                 "creation_date": str(w.creation_date) if w.creation_date else "No disponible",
                 "expiration_date": str(w.expiration_date) if w.expiration_date else "No disponible",
@@ -1659,8 +1659,17 @@ class PassiveDiscovery:
             }
         except Exception as e:  # noqa: BLE001
             log.debug(f"    [!] Error en WHOIS: {ocultar_secretos(e)}")
-            return {"error": ocultar_secretos(e)[:200],
-                    "consulta": estado.consulta(estado.NO_COMPROBADO, f"WHOIS: {type(e).__name__}")}
+            return self._registro_por_rdap(motivo_de_red(e))
+
+    def _registro_por_rdap(self, motivo: str) -> Dict:
+        """El WHOIS usa el puerto 43, que muchas redes cierran. RDAP da lo mismo por HTTPS."""
+        from . import rdap
+        try:
+            return {"consulta": estado.consulta(estado.OK), "fuente": "RDAP", **rdap.consultar(self.domain)}
+        except Exception as e:  # noqa: BLE001
+            causa = f"WHOIS: {motivo}; RDAP: {motivo_de_red(e)}"
+            log.debug(f"    [!] {causa}")
+            return {"error": causa, "consulta": estado.consulta(estado.NO_COMPROBADO, causa)}
 
     # ------------------------------------------------------------
     # Añadir subdominios desde fuentes externas (ej. threat_intel)
@@ -1764,7 +1773,7 @@ class PassiveDiscovery:
                 self.source_counts[clave] = fn()[1]
                 self.consulta_pasos.setdefault(clave, estado.consulta(estado.OMITIDO, "sin candidatos"))
             except Exception as e:  # noqa: BLE001
-                self.source_status[clave] = f"error: {ocultar_secretos(e)[:200]}"
+                self.source_status[clave] = f"error: {motivo_de_red(e, 200)}"
                 self.consulta_pasos[clave] = estado.consulta(estado.NO_COMPROBADO, self.source_status[clave])
         omitido = estado.consulta(estado.OMITIDO, "modo ligero")
         por_fuente = self._resumen_fuentes()

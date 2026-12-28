@@ -22,7 +22,6 @@ import datetime as _dt
 import hashlib
 import json
 import os
-import re
 import time
 from typing import Dict, List, Optional, Sequence
 

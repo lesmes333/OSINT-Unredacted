@@ -49,7 +49,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import dns.resolver
 
-from . import ajustes_locales, estado, hosting
+from . import ajustes_locales, estado, hosting, red
 from .discovery import huella_servicio_abandonado, servicio_abandonado as _servicio_abandonado
 from .dns_zone import KnownInfra
 from .utils import escribir_atomico, get_logger, make_session, run_parallel
@@ -237,6 +237,11 @@ ENV_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
     ("produccion", ("prod", "production", "prd", "live", "www")),
 ]
 
+# Etiquetas propias de una red interna. No dicen si es producción o pruebas, pero que
+# cualquiera pueda leer el nombre ya da pistas de cómo es la red por dentro.
+_ETIQUETAS_INTERNAS = {"lan", "wlan", "vlan", "intranet", "internal", "interno", "interna",
+                       "local", "localdomain", "localhost", "corp", "homelab"}
+
 # Servicios que, si aparecen en un entorno no productivo, son hallazgo por sí solos.
 _INFRA_HINTS = ("k8s", "kube", "kubernetes", "docker", "rancher", "openshift",
                 "nomad", "swarm", "argocd", "jenkins", "gitlab", "nexus",
@@ -256,8 +261,9 @@ _ENV_PEGADAS = ("dev", "devel", "develop", "test", "testing", "staging",
 def classify_environment(host: str, domain: str) -> Dict:
     """Deduce el entorno de un host por su nombre y si es infraestructura interna.
 
-    Devuelve {entorno, etiqueta_detectada, es_infra}. Sin coincidencias se asume
-    'produccion' (un nombre sin marcas suele ser público y productivo).
+    Devuelve {entorno, etiqueta_detectada, es_infra…}. Sin coincidencias se asume
+    'produccion' (un nombre sin marcas suele ser público y productivo) y se dice en
+    `supuesto`. Un nombre de red interna sin más marcas se queda en "": sin determinar.
     """
     sub = host[: -(len(domain) + 1)] if host.endswith("." + domain) else host
     low = sub.lower()
@@ -282,8 +288,11 @@ def classify_environment(host: str, domain: str) -> Dict:
         if entorno:
             break
     es_infra = any(h in low for h in _INFRA_HINTS)
+    interno = bool(_ETIQUETAS_INTERNAS & set(labels_base))
     return {
-        "entorno": entorno or "produccion",
+        "entorno": entorno or ("" if interno else "produccion"),
+        "supuesto": not entorno and not interno,
+        "nombre_interno": interno,
         "etiqueta_detectada": detected,
         "es_infra": es_infra,
         "no_productivo": entorno in ("desarrollo", "preproduccion"),
@@ -1042,6 +1051,14 @@ def _fill_cert_fields(out: Dict, cert: Dict, host: str) -> None:
         pass
 
 
+_TLS_VACIO = {"comprobado": False, "valido": False, "problema": "", "caduca_el": "",
+              "dias_restantes": None, "emisor": "", "cn": "", "nombres": [],
+              "cubre_nombre": None, "autofirmado": False, "wildcard": False,
+              # Huella SHA-256 del certificado servido: permite saber si es EL MISMO
+              # que aparece en otro sitio (p. ej. subido con su clave a un repositorio).
+              "huella": ""}
+
+
 def check_tls(host: str, port: int = 443, timeout: float = 6.0) -> Dict:
     """Estado del certificado TLS que sirve `host` (conectando con SNI = host).
 
@@ -1049,12 +1066,7 @@ def check_tls(host: str, port: int = 443, timeout: float = 6.0) -> Dict:
     no es de confianza, el usuario recibe un aviso. Devuelve `problema` vacío
     si todo es correcto, o una explicación corta en caso contrario.
     """
-    out = {"comprobado": False, "valido": False, "problema": "", "caduca_el": "",
-           "dias_restantes": None, "emisor": "", "cn": "", "nombres": [],
-           "cubre_nombre": None, "autofirmado": False, "wildcard": False,
-           # Huella SHA-256 del certificado servido: permite saber si es EL MISMO
-           # que aparece en otro sitio (p. ej. subido con su clave a un repositorio).
-           "huella": ""}
+    out = {**_TLS_VACIO, "nombres": []}
     ctx = ssl.create_default_context()
     try:
         with socket.create_connection((host, port), timeout=timeout) as s:
@@ -1205,6 +1217,11 @@ def evaluar_riesgo(activo: Dict) -> Dict:
     if activo.get("entorno_info", {}).get("es_infra") and no_prod:
         motivos.append("infraestructura interna (k8s/CI/registry) en entorno no productivo")
         nivel = max(nivel, 1)
+    if entorno.get("nombre_interno"):
+        # Deja constancia sin subir el riesgo: el nombre solo da pistas.
+        motivos.append("nombre de red interna a la vista de cualquiera"
+                       + (" en los registros públicos de certificados"
+                          if {"certspotter", "crt.sh", "crtsh"} & set(activo.get("fuentes") or []) else ""))
     if activo.get("cname_colgante"):
         motivos.append("CNAME apunta a un destino inexistente (riesgo de secuestro de subdominio)")
         nivel = max(nivel, 2)
@@ -1484,6 +1501,7 @@ class AssetInventory:
         self.no_barrer: Dict[str, str] = {}      # ip -> por qué no se barre
         self.barrido: Dict[str, Dict] = {}       # ip -> {puertos, errores, extra}
         self.cobertura: Dict[str, Dict] = {}     # fase -> bloque «consulta»
+        self.inspectores: List[str] = []         # quién firma el HTTPS de esta red, si no es cada web
         # Infraestructura conocida (balanceadores prod/devel…): permite decir si
         # un nombre se sirve desde donde debería y detectar DNS huérfanos.
         self.infra = infra or KnownInfra()
@@ -1996,13 +2014,35 @@ class AssetInventory:
                 repetir.append(host)
         if repetir:
             _pasada(repetir, timeout * 2)
-        self.cobertura["tls"] = estado.por_cobertura(len(hechos), len(objetivos), "se agotó el tiempo de la fase")
+        ajenos = self._descartar_inspeccionados(objetivos)
+        self.cobertura["tls"] = estado.por_cobertura(
+            len(hechos - ajenos), len(objetivos),
+            f"tu red inspecciona el HTTPS: el certificado que llega es de «{', '.join(self.inspectores)}» y no el del "
+            "dominio" if ajenos else "se agotó el tiempo de la fase")
         if len(hechos) < len(objetivos):
             log.warning(f"    [!] {len(objetivos) - len(hechos)} certificado(s) sin comprobar por falta de tiempo "
                         "(sube TLS_CHECK_BUDGET_S)")
         problemas = sum(1 for a in objetivos if a["tls"].get("comprobado") and a["tls"].get("problema"))
         if problemas:
             log.info(f"    [!] {problemas} activo(s) con problemas de certificado")
+
+    def _descartar_inspeccionados(self, activos: List[Dict]) -> Set[str]:
+        """Nombres cuyo certificado lo ha puesto la red y no el servidor.
+
+        No basta con que lo firme alguien desconocido: eso también es un certificado interno
+        mal puesto, y hay que avisarlo. Tiene que ser el mismo que firma las webs de control."""
+        vistos = {(a.get("tls") or {}).get("emisor") for a in activos}
+        self.inspectores = [e for e in red.inspectores() if e in vistos] if vistos - {None, ""} else []
+        ajenos = set()
+        for a in activos:
+            t = a.get("tls") or {}
+            if t.get("emisor") and t["emisor"] in self.inspectores:
+                a["tls"] = {**_TLS_VACIO, "nombres": [], "interceptado": True, "emisor_visto": t["emisor"]}
+                ajenos.add(a["host"])
+        if ajenos:
+            log.warning(f"    [!] Tu red inspecciona el HTTPS: {len(ajenos)} certificado(s) son de "
+                        f"«{', '.join(self.inspectores)}», no del dominio. No se da ninguno por comprobado")
+        return ajenos
 
     # ---------- 4quater. ficheros expuestos (opcional) ----------
     @staticmethod
@@ -2124,6 +2164,7 @@ class AssetInventory:
                 entorno_info["entorno_infra"] = ent_infra
                 entorno_info["infra"] = infra_nombre
                 if ent_infra:
+                    entorno_info["supuesto"] = False
                     nombres_ent = {"produccion": "producción", "preproduccion": "preproducción",
                                    "desarrollo": "desarrollo"}
                     if not entorno_info["etiqueta_detectada"]:

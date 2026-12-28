@@ -955,7 +955,7 @@ class ExposureMonitor:
             from .darkweb_monitor import DarkWebMonitor
             return DarkWebMonitor(self.domain).run_all()
         except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": ocultar_secretos(e)[:120]}
+            return {"status": "error", "message": motivo_de_red(e, 120)}
 
     # ============================================================
     # CAPA 6 — Foros dark web + leak sites directos + infostealers

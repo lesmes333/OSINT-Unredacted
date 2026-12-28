@@ -33,7 +33,7 @@ from typing import Dict, List
 import requests
 
 from .ioc_extractor import ocultar_credenciales
-from .utils import escribir_atomico, get_logger, ocultar_secretos
+from .utils import escribir_atomico, get_logger, motivo_de_red
 from . import avisos, cambios_amenazas, estado, vigilancia
 
 log = get_logger()
@@ -102,7 +102,7 @@ def reputacion(ips: Dict[str, List[str]], tope: int = None) -> Dict:
             d = r.json()["data"]
             total = int(d.get("totalReports") or 0)
         except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as e:
-            motivos.append(f"error al consultar: {ocultar_secretos(e)[:60]}")
+            motivos.append(f"error al consultar: {motivo_de_red(e, 60)}")
             continue
         por_ip[ip] = {"status": "ok", "ip": ip, "abuse_score": d.get("abuseConfidenceScore", 0),
                       "total_reports": total, "distinct_reporters": d.get("numDistinctUsers", 0),
@@ -175,7 +175,7 @@ def _telegram(ds, dominio: str) -> Dict:
     try:
         tg = ds.search_telegram(dominio)
     except Exception as e:  # noqa: BLE001
-        motivo = ocultar_secretos(e)[:100]
+        motivo = motivo_de_red(e, 100)
         log.warning("   [!] Diario: Telegram no se pudo consultar para %s (%s)", dominio, motivo)
         return {"hits": [], "mode": "", "consulta": estado.consulta(estado.NO_COMPROBADO, motivo)}
     hits = []
@@ -288,7 +288,7 @@ def ejecutar(dominios: List[str], output_dir: str, lista: Dict = None, usar_tor:
             vig = vigilancia.anotar(vigilancia.ejecutar(lista, usar_tor=usar_tor, cache_dir=output_dir, rapido=True),
                                     output_dir, run_ts)
         except Exception as e:  # noqa: BLE001 — el resto de la pasada sigue; el fallo sale en el código de salida
-            motivo = ocultar_secretos(e)[:160]
+            motivo = motivo_de_red(e, 160)
             log.warning("   [!] Diario: la lista de vigilancia falló: %s", motivo)
             vig = {"status": "error", "message": motivo, "consulta": estado.consulta(estado.NO_COMPROBADO, motivo)}
 

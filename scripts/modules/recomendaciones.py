@@ -1944,9 +1944,15 @@ def _de_correo(data: Dict, dominio: str) -> List[Dict]:
     resumen = " ".join([f"{dominio}:", *(x[0]["texto"] for x in serios[:3]),
                         f"Además, {menores} mejora(s) menores." if menores else ""]).strip() if serios \
         else f"{menores} mejora(s) menores en la protección del correo de {dominio}."
-    return [_rec("correo_dns", f"correo_dns:{dominio}", resumen, ev, dominio, plazo=vale[0][1],
+    ficha = _rec("correo_dns", f"correo_dns:{dominio}", resumen, ev, dominio, plazo=vale[0][1],
                  origen={"fuente": "correo_dns", "dominio": dominio, "controles": sorted(niveles)},
-                 elementos=list(niveles), niveles=niveles, marcas=marcas)]
+                 elementos=list(niveles), niveles=niveles, marcas=marcas)
+    if not serios and correo.get("suplantable") == "no":
+        # Con el correo ya protegido, el título general contradiría a la primera evidencia.
+        ficha["titulo"] = "Mejoras menores en la protección del correo"
+        ficha["por_que"] = ("El dominio ya está protegido contra la suplantación. Lo que falta cifra mejor el "
+                                   "correo que llega y avisa cuando algo falla: suma, pero no corre prisa.")
+    return [ficha]
 
 
 def _de_emisores(data: Dict, dominio: str) -> List[Dict]:
@@ -2816,9 +2822,9 @@ def para_hoy(recs: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
     return hoy, [r for r in recs if r.get("plazo") != "HOY" and (r.get("seguimiento") or {}).get("vencida")]
 
 
-def _md_guia(tipo: str) -> str:
+def _md_guia(tipo: str, por_que: str = "") -> str:
     g = GUIAS[tipo]
-    out = [f"**Por qué importa.** {g['por_que']}", ""]
+    out = [f"**Por qué importa.** {por_que or g['por_que']}", ""]
     for campo, titulo in _PASOS:
         if g.get(campo):
             out.append(f"**{titulo}**")
@@ -3045,7 +3051,7 @@ def _md_rec(r: Dict) -> str:
            f"Clave para `hallazgos.json`: {Cod(r['clave']).md()}", "",
            f"**Qué se ha visto.** {md(r['resumen'])}", "", "**Evidencia**"]
     out += [f"- {md(e)}" for e in r["evidencia"]] or ["- (ver el informe)"]
-    out += ["", _md_guia(r["tipo"]), "---", ""]
+    out += ["", _md_guia(r["tipo"], r.get("por_que", "")), "---", ""]
     return "\n".join(out)
 
 
@@ -3115,7 +3121,7 @@ def _lis(fuentes: List[Dict]) -> str:
 
 def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dict] = None,
            clientes: List[Dict] = None, de_lista: List[Dict] = None, seguimiento: Dict = None,
-           portada: Dict = None, informes: List[Tuple[str, str]] = None) -> str:
+           portada: Dict = None, informes: List[Tuple[str, str]] = None, comprobacion: Dict = None) -> str:
     """Todo en una página. Con `portada` (ver la función del mismo nombre) la primera
     pantalla dice qué hacer hoy, qué ha cambiado y qué no se ha podido comprobar;
     `informes` son (texto, enlace) de los informes técnicos del día."""
@@ -3131,7 +3137,7 @@ def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dic
             f"dice quiénes son, solo en qué URL.</li>" for c in clientes or [] if c.get("total"))
         bloque_personas = (
             f"<section class='rec p0'><h2>Personas a avisar ({len(personas)})</h2>"
-            f"<ul>{filas or '<li>Ningún correo corporativo conocido aparece comprometido.</li>'}{sin_id}</ul>"
+            f"<ul>{filas or '<li>' + html.escape(sin_personas(comprobacion)) + '</li>'}{sin_id}</ul>"
             f"<p class='mu'>Detalle y mensaje listo para enviar en <code>PERSONAS_A_AVISAR.md</code>.</p></section>")
     if de_lista:
         filas = "".join(
@@ -3159,7 +3165,7 @@ def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dic
             + (f"<span class='chip'>{html.escape(_texto_seguimiento(r))}</span>" if _texto_seguimiento(r) else "")
             + f"</div><h2>{r['n']}. {html.escape(r['titulo'])}</h2><p>{_h(r['resumen'])}</p>"
             f"<h3>Evidencia</h3><ul>{''.join(f'<li>{_h(e)}</li>' for e in r['evidencia'])}</ul>"
-            f"<p class='mu'>{_h(g['por_que'])}</p><details open><summary>Qué hacer</summary>{pasos}</details>"
+            f"<p class='mu'>{_h(r.get('por_que') or g['por_que'])}</p><details open><summary>Qué hacer</summary>{pasos}</details>"
             + "".join(f"<h3>{t}</h3><ul>{_lis(fs)}</ul>"
                       for t, fs in (("Dónde comprobarlo", enlaces.de_accion(r)), ("Para saber más", enlaces.referencias(r["tipo"]))) if fs)
             + f"<p class='mu'>Clave en hallazgos.json: <code>{html.escape(r['clave'])}</code></p></section>")
@@ -3188,6 +3194,21 @@ def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dic
                 *({"threat_intel": {"ip_address": ip}} for ip in ips)))
 
 
+def sin_personas(comprobacion: Optional[Dict]) -> str:
+    """Qué decir cuando no hay a quién avisar. Solo tranquiliza si se ha mirado de verdad."""
+    c = comprobacion or {}
+    hechos = c.get("consultados") or 0
+    if not hechos:
+        return ("No se ha comprobado ningún correo: la herramienta no conoce ninguno de este dominio o la fuente no "
+                "contestó. Pon los de la plantilla en MONITOR_EMAILS.")
+    if c.get("sin_comprobar") or not estado.comprobado(c):
+        return (f"Ningún correo corporativo aparece comprometido en lo que se ha podido comprobar, que no es todo "
+                f"({hechos} hechos, {len(c.get('sin_comprobar') or [])} pendientes).")
+    if hechos == 1:
+        return "El único correo corporativo conocido no aparece comprometido."
+    return f"Ninguno de los {hechos} correos corporativos conocidos aparece comprometido."
+
+
 def personas_markdown(personas: List[Dict], clientes: List[Dict], comprobacion: Dict, fecha: str,
                       de_lista: List[Dict] = None) -> str:
     """Fichero para quien tiene que AVISAR a la gente: a quién, por qué y un
@@ -3204,6 +3225,8 @@ def personas_markdown(personas: List[Dict], clientes: List[Dict], comprobacion: 
                 out.append("| " + " | ".join(map(_celda, (quien, f"{m['que']}. " + " · ".join(x for x in (m.get("detalle"), m.get("pista")) if x),
                                                          m.get("fecha", ""), m.get("que_hacer", "")))) + " |")
         out.append("")
+    if not personas:
+        out += [sin_personas(comprobacion), ""]
     if comprobacion:
         out += [f"Correos corporativos comprobados contra la fuente de infostealers: "
                 f"{comprobacion.get('consultados', 0)}"
@@ -3355,7 +3378,8 @@ def escribir_carpeta(recs: List[Dict], destino: str, fecha: str, dominios: List[
         rutas.append(ruta)
 
     _w(f"recomendaciones_{fecha}.html", a_html(recs, fecha, dominios, personas, clientes, de_lista=de_lista,
-                                               seguimiento=seguimiento, portada=portada, informes=informes))
+                                               seguimiento=seguimiento, portada=portada, informes=informes,
+                                               comprobacion=comprobacion))
     _w("00_TODAS.md", a_markdown(recs, fecha, seguimiento=seguimiento, portada=portada))
     if personas is not None:
         _w("PERSONAS_A_AVISAR.md", personas_markdown(personas, clientes or [], comprobacion or {}, fecha,

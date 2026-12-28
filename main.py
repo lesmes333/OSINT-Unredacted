@@ -2040,15 +2040,15 @@ def _cerrar_permisos(output_dir: str) -> None:
         ui.warn(f"Permisos de {output_dir}/: {_limpio(e)}")
 
 
-def _comprobaciones_previas(args, con_docker: bool) -> bool:
-    """False si no merece la pena empezar (sin disco o sin dependencias)."""
+def _comprobaciones_previas(args, con_docker: bool, con_red: bool = True) -> bool:
+    """False si no merece la pena empezar (sin disco, sin dependencias o sin red)."""
     try:
         from scripts.modules import salud
-        previa = salud.comprobar(args.output_dir, con_tor=args.tor, con_docker=con_docker)
+        previa = salud.comprobar(args.output_dir, con_tor=args.tor, con_docker=con_docker, con_red=con_red)
         for linea in salud.texto(previa, solo_problemas=True).splitlines():
             ui.warn(_limpio(linea))
         if previa["bloquea"]:
-            ui.error("No se empieza: no cabrían los informes o faltan dependencias.")
+            ui.error("No se empieza: sin arreglar lo de arriba, el informe no saldría o no sería de fiar.")
             return False
     except Exception as e:  # noqa: BLE001
         ui.warn(f"Comprobación previa: {_limpio(e)}")
@@ -2160,7 +2160,7 @@ def run_escaneo(args) -> int:
         elif args.socradar:
             ui.warn("SOCRadar solicitado pero falta SOCRADAR_API_KEY / SOCRADAR_COMPANY_ID en .env.")
 
-    if not _comprobaciones_previas(args, con_docker=do_fp and not reanudado):
+    if not _comprobaciones_previas(args, con_docker=do_fp and not reanudado, con_red=not reanudado):
         return SALIDA_PREVIA
 
     ui.info(

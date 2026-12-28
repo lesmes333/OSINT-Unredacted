@@ -28,7 +28,7 @@ from typing import Dict, List
 
 from . import estado
 from .ioc_extractor import ocultar_credenciales
-from .utils import get_logger, ocultar_secretos, run_parallel
+from .utils import get_logger, motivo_de_red, ocultar_secretos, run_parallel
 
 log = get_logger()
 
@@ -201,7 +201,7 @@ def run_pivot(domain: str, summary: Dict, breaches: Dict = None,
         if contestadas < len(todas) and not motivos:
             motivos.append(f"foros: {len(todas) - contestadas} semilla(s) sin buscar por tiempo")
     except Exception as e:  # noqa: BLE001
-        motivos.append(f"foros: {ocultar_secretos(e)[:80]}")
+        motivos.append(f"foros: {motivo_de_red(e, 80)}")
         log.warning("   [!] Pivoting en foros: %s", ocultar_secretos(e)[:120])
 
     # 2) Motores .onion (búsqueda literal de cada semilla) — solo con Tor.
@@ -217,7 +217,7 @@ def run_pivot(domain: str, summary: Dict, breaches: Dict = None,
             if marcha["contestadas"] < marcha["previstas"]:
                 motivos.append(f"buscadores .onion: contestaron {marcha['contestadas']} de {marcha['previstas']} búsquedas")
         except Exception as e:  # noqa: BLE001
-            motivos.append(f"buscadores .onion: {ocultar_secretos(e)[:80]}")
+            motivos.append(f"buscadores .onion: {motivo_de_red(e, 80)}")
             log.warning("   [!] Pivoting en buscadores .onion: %s", ocultar_secretos(e)[:120])
 
     # Dedup por (fuente, extracto/url).

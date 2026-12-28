@@ -32,7 +32,7 @@ import os
 import sqlite3
 from typing import Dict, Iterable, List, Optional
 
-from .utils import get_logger, ocultar_secretos
+from .utils import get_logger, motivo_de_red
 
 log = get_logger()
 
@@ -828,7 +828,7 @@ def calcular_cambios_activos(inventario: dict, output_dir: str, run_ts: str,
         return cambios
     except Exception as e:  # noqa: BLE001
         log.warning("   [!] No se pudo comparar el inventario con intel.db: %s", e)
-        return {"status": "error", "message": ocultar_secretos(e)[:200]}
+        return {"status": "error", "message": motivo_de_red(e, 200)}
 
 
 def confirmar_activos(inventario: dict, output_dir: str, run_ts: str, fuentes_caidas: Iterable[str] = (),

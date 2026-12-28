@@ -7,7 +7,7 @@
 #      pip install --require-hashes -r requirements.lock.txt
 #  Cómo se regenera el fichero de bloqueo: docs/OPERACION.md
 #
-#  Python 3.11.5 o superior (probado en 3.12 y 3.14). Con 3.9 y 3.10 pip solo
+#  Python 3.11.5 o superior (probado en 3.11, 3.12 y 3.14). Con 3.9 y 3.10 pip solo
 #  encuentra versiones de dnspython y soupsieve con fallos conocidos.
 # =====================================================================
 

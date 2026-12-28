@@ -45,7 +45,7 @@ from typing import Dict, Iterator, List, Optional
 
 from . import estado
 from .ioc_extractor import ocultar_credenciales, recortar_tapado
-from .utils import escribir_atomico, get_logger, ocultar_secretos
+from .utils import escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
 
 log = get_logger()
 
@@ -1134,7 +1134,7 @@ def run_telegram_mtproto(domain: str, terms: Optional[List[str]] = None,
         return asyncio.run(_search_scan(domain, terms=terms, discovery_extra=discovery_extra,
                                         budget_s=budget_s))
     except Exception as e:  # noqa: BLE001
-        motivo = ocultar_secretos(e)[:200] or type(e).__name__
+        motivo = motivo_de_red(e, 200) or type(e).__name__
         log.warning("   [!] Telegram MTProto falló (%s); se omite esta fuente.", motivo)
         return {**_fallo("error", estado.NO_COMPROBADO, motivo), "error": motivo}
     finally:

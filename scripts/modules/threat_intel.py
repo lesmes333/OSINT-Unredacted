@@ -21,7 +21,7 @@ import time
 from typing import Dict, List
 
 from . import estado
-from .utils import get_logger, make_session, ocultar_secretos, run_named_parallel, run_parallel
+from .utils import get_logger, make_session, motivo_de_red, ocultar_secretos, run_named_parallel, run_parallel
 
 log = get_logger()
 
@@ -55,7 +55,7 @@ def _fuente(func):
         try:
             res = func(self, *args, **kw)
         except Exception as e:  # noqa: BLE001
-            res = {"status": "error", "message": ocultar_secretos(e)[:300]}
+            res = {"status": "error", "message": motivo_de_red(e, 300)}
         return _con_consulta(res)
     return envuelta
 
@@ -145,7 +145,7 @@ class ThreatIntel:
                 return {"status": "error", "error_type": "quota_exceeded", "message": "Cuota de VirusTotal agotada. Espera o actualiza tu plan"}
             return {"status": "error", "code": response.status_code}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     def _subdominios_virustotal(self, headers: Dict, paginas: int = 3):
         """(subdominios, total que declara, motivo si la lista no está completa).
@@ -161,7 +161,7 @@ class ThreatIntel:
                 r = self.session.get(url, headers=headers, timeout=15,
                                      params={"limit": 40, **({"cursor": cursor} if cursor else {})})
             except Exception as e:  # noqa: BLE001
-                return nombres, total or len(nombres), f"subdominios: {ocultar_secretos(e)[:120]}"
+                return nombres, total or len(nombres), f"subdominios: {motivo_de_red(e, 120)}"
             if r.status_code != 200:
                 return nombres, total or len(nombres), f"subdominios: HTTP {r.status_code}"
             d = r.json()
@@ -288,7 +288,7 @@ class ThreatIntel:
             return {"status": "error", "code": r.status_code, "message": "InternetDB no disponible"
                     + (f" ({sin_detalle.split(':')[0]})" if sin_detalle else "")}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 2-bis: SHODAN a nivel de DOMINIO (Search API premium) ----------
     @_fuente
@@ -329,7 +329,7 @@ class ThreatIntel:
                                   "(plan 'oss'). Con una clave de pago se descubren más activos.")
             return res
         except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 3: CENSYS (Platform API + Personal Access Token) ----------
     @_fuente
@@ -399,7 +399,7 @@ class ThreatIntel:
                         "message": "Cuota de Censys agotada. Espera o actualiza tu plan"}
             return {"status": "error", "code": response.status_code, "message": f"HTTP {response.status_code}: {ocultar_secretos(response.text)[:200]}"}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 4: ALIENVAULT OTX ----------
     @_fuente
@@ -427,7 +427,7 @@ class ThreatIntel:
                 return {"status": "error", "error_type": "quota_exceeded", "message": "Cuota de AlienVault OTX agotada. Espera o actualiza tu plan"}
             return {"status": "error", "code": response.status_code}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 5: IPINFO ----------
     @_fuente
@@ -458,7 +458,7 @@ class ThreatIntel:
                 return {"status": "error", "error_type": "quota_exceeded", "message": "Cuota de IPinfo agotada. Espera o actualiza tu plan"}
             return {"status": "error", "code": response.status_code}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 6: IPDATA ----------
     @_fuente
@@ -491,7 +491,7 @@ class ThreatIntel:
                 return {"status": "error", "error_type": "quota_exceeded", "message": "Cuota de IPdata agotada. Espera o actualiza tu plan"}
             return {"status": "error", "code": response.status_code}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 7: HUNTER.IO ----------
     @_fuente
@@ -525,7 +525,7 @@ class ThreatIntel:
                 return {"status": "error", "error_type": "quota_exceeded", "message": "Cuota de Hunter.io agotada. Espera o actualiza tu plan"}
             return {"status": "error", "code": response.status_code}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 8: URLSCAN.IO ----------
     @_fuente
@@ -553,7 +553,7 @@ class ThreatIntel:
                 return {"status": "error", "error_type": "quota_exceeded", "message": "Cuota de urlscan.io agotada. Espera o actualiza tu plan"}
             return {"status": "error", "code": response.status_code}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- API 9: ABUSEIPDB ----------
     def _abuseipdb_check(self, ip: str) -> Dict:
@@ -613,7 +613,7 @@ class ThreatIntel:
                 print("   ⚠️ AbuseIPDB: Cuota agotada (1000 consultas/día).")
             return res
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     def query_abuseipdb_ips(self, ips, max_ips: int = 40) -> Dict:
         """Reputación de TODAS las IPs propias, no solo la del apex.
@@ -635,7 +635,7 @@ class ThreatIntel:
             try:
                 res = self._abuseipdb_check(ip)
             except Exception as e:  # noqa: BLE001
-                res = {"status": "error", "message": ocultar_secretos(e)[:200]}
+                res = {"status": "error", "message": motivo_de_red(e, 200)}
             if res.get("status") == "ok":
                 out[ip] = res
                 continue
@@ -784,7 +784,7 @@ class ThreatIntel:
                 return {"status": "error", "error_type": "invalid_key", "message": "Token de GitLab inválido. Renueva GITLAB_TOKEN en .env"}
             return {"status": "error", "code": response.status_code}
         except Exception as e:
-            return {"status": "error", "message": ocultar_secretos(e)[:300]}
+            return {"status": "error", "message": motivo_de_red(e, 300)}
 
     # ---------- Ejecución completa ----------
     def run_all(self) -> Dict:

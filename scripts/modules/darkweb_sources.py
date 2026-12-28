@@ -1364,7 +1364,7 @@ def _search_forum_registry(domain: str) -> Dict:
     except Exception as e:  # noqa: BLE001
         log.debug("forum_registry: %s", ocultar_secretos(e))
         return {"hits": [], "buscados": 0, "sin_endpoint": [],
-                "consulta": estado.consulta(estado.NO_COMPROBADO, ocultar_secretos(e)[:80])}
+                "consulta": estado.consulta(estado.NO_COMPROBADO, motivo_de_red(e, 80))}
 
 
 def _hits_de_foro_reales(hits: List[Dict]) -> List[Dict]:

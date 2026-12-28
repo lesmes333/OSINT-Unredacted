@@ -34,7 +34,7 @@ import requests
 from . import estado, rotacion
 from .ioc_extractor import CLAVE_OCULTA, parece_clave
 from .socradar import _tapar_texto
-from .utils import escribir_atomico, get_logger, ocultar_secretos
+from .utils import escribir_atomico, get_logger, motivo_de_red
 
 log = get_logger()
 
@@ -329,7 +329,7 @@ def infostealer_por_correo(correos: List[str], max_correos: int = 80, pausa: flo
                 raise ValueError(f"HTTP {r.status_code}")
             equipos = _equipos_de(r.json())
         except Exception as e:  # noqa: BLE001
-            texto = ocultar_secretos(e)[:80]
+            texto = motivo_de_red(e, 80)
             log.debug("Infostealer por correo: %s", texto)
             sin.add(correo)
             motivo = motivo or f"el servicio no respondió bien ({type(e).__name__ if not isinstance(e, ValueError) else texto})"

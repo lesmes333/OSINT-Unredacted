@@ -64,6 +64,7 @@ class Respuesta(NamedTuple):
     estado: str
     valores: Tuple[str, ...] = ()
     validada: bool = False   # el resolutor comprobó la firma DNSSEC (bit AD)
+    inexistente: bool = False  # NXDOMAIN: no falta ese registro, falta el nombre entero
 
 
 Consultor = Callable[[str, str], Respuesta]
@@ -82,7 +83,9 @@ def consultar_dns(nombre: str, tipo: str) -> Respuesta:
     for _ in range(2):
         try:
             ans = resolver.resolve(nombre, tipo)
-        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        except dns.resolver.NXDOMAIN:
+            return Respuesta(AUSENTE, inexistente=True)
+        except dns.resolver.NoAnswer:
             return Respuesta(AUSENTE)
         except Exception:  # noqa: BLE001
             continue
@@ -108,6 +111,10 @@ def _etiquetas(texto: str) -> Dict[str, str]:
 def _sin_comprobar(motivo: str = "el DNS no contestó") -> Dict:
     return {"estado": "sin_comprobar", "detalle": motivo,
             "consulta": estado.consulta(estado.NO_COMPROBADO, motivo)}
+
+
+# Lo que se dice cuando el DNS contesta que el propio dominio no existe.
+NO_EXISTE = "el dominio no existe o el DNS de esta red está interceptado"
 
 
 # ------------------------------------------------------------
@@ -609,6 +616,16 @@ def analizar_correo_dns(domain: str, consultar: Optional[Consultor] = None,
         "dnssec": lambda: _dnssec(domain, consultar),
         "caa": lambda: _caa(domain, consultar),
     }
+    if mx.inexistente:
+        # De un dominio que no existe no se puede decir que le falte DMARC: puede ser una
+        # errata al escribirlo o una red (portal cautivo, filtro) que contesta «no existe» a todo.
+        controles = {n: _sin_comprobar(NO_EXISTE) for n in tareas}
+        controles["dkim"]["selectores"] = []
+        frase = f"No se pudo comprobar: {NO_EXISTE}."
+        log.warning(f"    [!] {domain}: {NO_EXISTE}. Revisa que esté bien escrito")
+        return {"dominio": domain, "consulta": estado.consulta(estado.NO_COMPROBADO, NO_EXISTE),
+                "veredicto": frase, "suplantable": "sin_comprobar", "recibe_correo": None, "mx": [],
+                "controles": controles, "problemas": []}
     controles: Dict[str, Dict] = {}
     for nombre, res in run_parallel(lambda n: tareas[n](), list(tareas), max_workers=len(tareas), label="correo_dns"):
         controles[nombre] = res if isinstance(res, dict) else _sin_comprobar(f"error: {type(res).__name__}")

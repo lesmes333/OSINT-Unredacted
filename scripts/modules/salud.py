@@ -211,7 +211,25 @@ def base_historica(output_dir: str) -> Dict:
     return _fila("intel.db", BIEN, f"{detalle}, última copia hace {dias} día(s)")
 
 
-def comprobar(output_dir: str = "outputs", con_tor: bool = True, con_docker: bool = True) -> Dict:
+def red_y_dns() -> List[Dict]:
+    """Sin salida o con un DNS que miente, todo saldría vacío o al revés de como es."""
+    from . import red
+    if not red.hay_salida():
+        return [_fila("Red", ERROR, "no hay salida a internet: no se llega a ninguna web de control",
+                      "revisa la conexión, el cortafuegos o el portal de acceso (COMPROBAR_RED=0 se lo salta)")]
+    filas, mal = [], red.dns_fiable()
+    if mal:
+        # Sin contestar puede ser un corte y se queda en aviso; si miente, no vale nada de lo que diga.
+        filas.append(_fila("Red", ERROR if "no existen" in mal else AVISO, mal,
+                           "prueba con otros servidores en DNS_SERVERS o desde otra red"))
+    quien = red.inspectores()
+    if quien:
+        filas.append(_fila("Red", AVISO, f"esta red inspecciona el HTTPS (firma «{', '.join(quien)}»)",
+                           "los certificados de los dominios no se podrán comprobar: mejor desde otra red"))
+    return filas or [_fila("Red", BIEN, "hay salida a internet y los certificados llegan sin tocar")]
+
+
+def comprobar(output_dir: str = "outputs", con_tor: bool = True, con_docker: bool = True, con_red: bool = True) -> Dict:
     """Todas las comprobaciones. `bloquea` es True solo si no merece la pena empezar."""
     filas = [disco(output_dir)]
     if sys.version_info[:3] < PYTHON_MINIMO:
@@ -219,6 +237,8 @@ def comprobar(output_dir: str = "outputs", con_tor: bool = True, con_docker: boo
                            + ": no admite las versiones corregidas de dnspython y soupsieve",
                            "Python %d.%d.%d o superior" % PYTHON_MINIMO))
     filas += dependencias() + claves()
+    if con_red:
+        filas += red_y_dns()
     if con_tor:
         filas.append(tor())
     if con_docker:
@@ -227,7 +247,7 @@ def comprobar(output_dir: str = "outputs", con_tor: bool = True, con_docker: boo
     peor = ERROR if any(f["estado"] == ERROR for f in filas) else (
         AVISO if any(f["estado"] == AVISO for f in filas) else BIEN)
     return {"estado": peor, "filas": filas,
-            "bloquea": any(f["que"] in ("Disco", "Dependencias") and f["estado"] == ERROR for f in filas)}
+            "bloquea": any(f["que"] in ("Disco", "Dependencias", "Red") and f["estado"] == ERROR for f in filas)}
 
 
 def texto(res: Dict, solo_problemas: bool = False) -> str:
