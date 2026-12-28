@@ -261,6 +261,21 @@ GUIAS: Dict[str, Dict] = {
         ],
         "cerrado_cuando": ["El nombre da NXDOMAIN y desaparece de la lista en el siguiente escaneo."],
     },
+    "www_sin_destino": {
+        "titulo": "Un nombre con www que no lleva a la web",
+        "equipo": "Sistemas", "apoyo": "", "plazo": "ESTE MES",
+        "por_que": "La web funciona sin las www, pero con ellas da error. Quien la escriba así, o la tenga guardada, "
+                   "verá un aviso de seguridad o una página de error.",
+        "verificar": ["`curl -sI https://NOMBRE` da error de certificado o un 403/404, y sin «www.» funciona. En el navegador puede "
+                      "parecer que va bien: alguno salta solo a la dirección buena."],
+        "contener": [],
+        "corregir": [
+            "Si se quiere mantener: dar de alta el nombre en el balanceador con una redirección 301 a la web, y un certificado que lo "
+            "incluya (un comodín *.ejemplo.com no cubre www.app.ejemplo.com).",
+            "Si no se usa: borrar el registro DNS.",
+        ],
+        "cerrado_cuando": ["`curl -sI https://NOMBRE` devuelve un 301 a la web buena sin error de certificado, o el nombre da NXDOMAIN."],
+    },
     "ip_privada_dns": {
         "titulo": "El DNS público publica direcciones de la red interna",
         "equipo": "Sistemas", "apoyo": "", "plazo": "ESTE MES",

@@ -156,11 +156,15 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
                         "Borrar el registro DNS cuanto antes.", "URGENTE")
             return ("BORRAR", f"Apunta a un servicio externo que el proveedor ya retiró ({destino}).",
                     "Borrar el registro DNS.", "MEDIA")
+        codigo = re.search(r"\(HTTP (\d+)\)", detalle)
         quien = "El balanceador" if "balanc" in (x.get("donde", "") or "").lower() else "El servidor"
-        return ("BORRAR", f"{quien} recibe el nombre pero no hay ningún servicio detrás"
+        return ("BORRAR", f"{quien} no lo tiene dado de alta: contesta" + (f" {codigo.group(1)}," if codigo else "")
+                + " lo mismo que a un nombre inventado. No da servicio, pero sigue publicado en el DNS"
                 + (", y no aparece en ninguna configuración ni repositorio." if "ningún repositorio" in m else "."),
                 "Borrar el registro DNS (confirmar antes que nadie lo usa).", "MEDIA")
 
+    if cat == "arreglar" and x.get("www_de"):
+        return "ARREGLAR", _mayus(motivo) + ".", _mayus(accion) + ".", "MEDIA"
     if cat == "arreglar":
         if a.get("cname_reclamable") or "riesgo de secuestro" in m:
             rec = a.get("cname_reclamable") or {}
@@ -379,7 +383,7 @@ def tareas(filas: List[Dict]) -> List[Dict]:
 # Tipos de recomendación que hablan de cada clase de tarea.
 _TIPOS_TAREA = {"BORRAR": ("dns_borrar", "servicio_abandonado"), "REVISAR": ("servicio_abandonado",),
                 "CERT": ("cert_caducado", "cert_por_caducar", "cert_cadena"),
-                "ARREGLAR": ("servicio_caido", "ip_privada_dns", "cert_caducado", "cert_por_caducar", "cert_cadena")}
+                "ARREGLAR": ("servicio_caido", "www_sin_destino", "ip_privada_dns", "cert_caducado", "cert_por_caducar", "cert_cadena")}
 
 
 def seguimiento(lista: List[Dict], output_dir: Optional[str]) -> List[Tuple[str, str, str, str]]:

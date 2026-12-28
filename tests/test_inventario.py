@@ -652,7 +652,48 @@ class TestHosting(ConCarpeta):
 # ============================================================
 # Higiene DNS
 # ============================================================
+class TestConfirmarHuerfanos(unittest.TestCase):
+    """/robots.txt distingue un nombre sin dar de alta de una API que no sirve web en la raíz."""
+
+    def _estado(self, suya, inventada):
+        a = activo("api.ejemplo.com", estado_web="sin_backend", estado_web_detalle="x", http=[web("api.ejemplo.com", 443, 403, "no")])
+        s = mock.Mock()
+        s.get.side_effect = lambda url, headers, **k: (
+            self.assertTrue(url.endswith(":443/robots.txt")), respuesta(*(suya if headers["Host"] == "api.ejemplo.com" else inventada)))[1]
+        ai.confirmar_huerfanos([a], "ejemplo.com", session=s)
+        return a["estado_web"], bool(a.get("sin_alta_confirmado"))
+
+    def test_dado_de_alta_sin_alta_y_sin_respuesta_util(self):
+        no, robots = (403, b"no", {}), (200, b"User-agent: *", {})
+        self.assertEqual(self._estado(robots, no), ("ok", False))
+        self.assertEqual(self._estado(no, no), ("sin_backend", True))
+        for raro in ((503, b"", {}), (429, b"", {})):          # caído o limitado: no demuestra nada
+            self.assertEqual(self._estado(raro, no), ("sin_backend", False))
+
+
 class TestNoBorrarLoQueSeUsa(unittest.TestCase):
+    def test_www_de_una_web_viva_no_es_basura(self):
+        bueno = activo("app.ejemplo.com", estado_web="ok")
+        def cat(*acts, **k):
+            ac = dh.clasificar(list(acts), False, ["ejemplo.com"], declarados={}, **k)
+            return next((c, x) for c, l in ac.items() if c != "inventariar" for x in l if x["host"] == "www.app.ejemplo.com")
+        c, x = cat(bueno, activo("www.app.ejemplo.com"))
+        self.assertEqual((c, x["www_de"]), ("arreglar", "app.ejemplo.com"))
+        self.assertIn("certificado", x["accion"])
+        self.assertEqual(cat(activo("app.ejemplo.com"), activo("www.app.ejemplo.com"))[0], "borrar")     # sin web buena, sí sobra
+
+    def test_en_el_codigo_pero_sin_alta_es_revisar(self):
+        decl = {"a.ejemplo.com": ["infra:prod/lb/terragrunt.hcl"]}
+        self.assertEqual(self.veredicto(activo(), decl)[0], "ok")
+        cat, x = self.veredicto(activo(sin_alta_confirmado=True), decl)
+        self.assertEqual(cat, "revisar")
+        self.assertIn("infra:prod/lb/terragrunt.hcl", x["motivo"])
+
+    def test_el_motivo_explica_el_error(self):
+        _, x = self.veredicto(activo(sin_alta_confirmado=True))
+        self.assertIn("nombre inventado, también en /robots.txt", x["motivo"])
+        self.assertIn("sigue publicado en el DNS", x["motivo"])
+
     def veredicto(self, a, declarados=None, **k):
         ac = dh.clasificar([a], False, ["ejemplo.com"], declarados={} if declarados is None else declarados, **k)
         cat = next(c for c, l in ac.items() if c != "inventariar" and l)

@@ -291,6 +291,15 @@ python -m scripts.modules.hallazgos evolucion      # abiertos, nuevos y resuelto
 La carpeta de recomendaciones trae la evolución por fechas en cuanto hay dos escaneos de días distintos, y los Excel,
 el estado, el responsable y el comentario de cada tarea. Los Excel solo los enseñan: se cambian en `hallazgos.json`.
 
+### Cuándo se propone borrar un nombre
+
+Un nombre sobra si su balanceador contesta lo mismo que a uno inventado, en la raíz y en `/robots.txt`, y no hay nada en contra
+(otro puerto abierto, otro registro que dependa de él, el código). La segunda prueba separa los nombres sin dar de alta de las
+API, que tampoco sirven web en la raíz. Un 403 o un 404 no retira el nombre: sigue en la lista hasta que se borra del DNS.
+
+Un `www.` que da error mientras la misma dirección sin `www.` funciona no va a borrar, sino a arreglar: hay que redirigirlo o
+retirarlo. Algún navegador salta solo a la buena, así que conviene comprobarlo con `curl`.
+
 ### El Excel de tareas
 
 `recomendaciones_<fecha>/TAREAS_SISTEMAS_Y_DESARROLLO_<fecha>.xlsx` es para repartir el trabajo:

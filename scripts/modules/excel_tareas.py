@@ -28,6 +28,7 @@ TAREA = {
     "cert_cadena": ("Corregir certificados mal instalados", "Instalar la cadena completa, o un certificado que incluya el nombre."),
     "dominio_por_caducar": ("Renovar un dominio", "Renovarlo en el registrador y dejar puesta la renovación automática."),
     "dns_borrar": ("Borrar nombres muertos del DNS", "Confirmar que nadie los usa y borrar el registro."),
+    "www_sin_destino": ("Hacer que el nombre con www lleve a la web", "Redirigirlo a la dirección buena con un certificado que lo incluya, o borrarlo si no se usa."),
     "ip_privada_dns": ("Quitar direcciones internas del DNS público", "Pasar el registro a la zona interna, o borrarlo de la pública."),
     "servicio_caido": ("Arreglar o retirar un servicio que da error", "Mirar los registros de la aplicación y arreglarlo. Si ya no se usa, apagarlo y borrar su nombre."),
     "subdominio_nuevo": ("Confirmar nombres nuevos", "Confirmar que cada nombre es nuestro y que debe estar publicado."),

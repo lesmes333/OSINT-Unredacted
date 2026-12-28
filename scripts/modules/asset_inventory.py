@@ -471,8 +471,8 @@ def _backend_apagado(resp: Dict) -> bool:
 
 
 def probe_default_response(ip: str, domain: str, port: int = 443, timeout: float = 5.0,
-                           session=None) -> Optional[Dict]:
-    """Qué devuelve una IP compartida cuando se le pide un host que NO existe.
+                           session=None, host: str = "", ruta: str = "/") -> Optional[Dict]:
+    """Qué devuelve una IP compartida cuando se le pide un host que NO existe (o `host`, si se da).
 
     Un balanceador (GCP, nginx ingress, ALB…) sirve decenas de nombres desde la
     misma IP y, para los que no tiene configurados, responde siempre lo mismo:
@@ -485,10 +485,10 @@ def probe_default_response(ip: str, domain: str, port: int = 443, timeout: float
     """
     session = session or probe_session()
     sufijo = "".join(random.choices(string.ascii_lowercase + string.digits, k=10))
-    falso = f"osint-sonda-{sufijo}.{domain}"
+    falso = host or f"osint-sonda-{sufijo}.{domain}"
     scheme = "https" if port in _TLS_PORTS else "http"
     try:
-        r = session.get(f"{scheme}://{ip}:{port}/", headers={"Host": falso},
+        r = session.get(f"{scheme}://{ip}:{port}{ruta}", headers={"Host": falso},
                         timeout=timeout, allow_redirects=False, verify=False, stream=True)
     except Exception:  # noqa: BLE001
         return None
@@ -728,6 +728,42 @@ def _ajustar_sitios_unicos(activos: List[Dict], huellas: Dict[str, Dict],
                                            f"(HTTP {huella.get('status')}"
                                            + (f" → {huella.get('redirect')}" if huella.get("redirect") else "")
                                            + ")")
+
+
+_RUTA_ALTA = "/robots.txt"
+
+
+def confirmar_huerfanos(activos: List[Dict], domain: str, timeout: float = 5.0, session=None) -> None:
+    """Segunda prueba para los nombres que en «/» contestan como uno inventado: pedir /robots.txt.
+
+    Una API o una conexión de equipos no sirve nada en la raíz, así que ahí se confunde con un
+    nombre que nadie ha dado de alta. Si /robots.txt contesta distinto que a un nombre inventado,
+    el balanceador sí lo conoce y no sobra. Si contesta igual, se anota como prueba a favor.
+    """
+    dudosos = [a for a in activos if a.get("estado_web") == "sin_backend" and a.get("ips")]
+    if not dudosos:
+        return
+    session = session or probe_session()
+
+    def sitio(a: Dict) -> Tuple[str, int]:
+        return a["ips"][0], 443 if any(str(h.get("url")).endswith(":443/") for h in a.get("http") or []) else 80
+
+    def pedir(t: Tuple[str, int, str]) -> Optional[Dict]:
+        return probe_default_response(t[0], domain, t[1], timeout, session, host=t[2], ruta=_RUTA_ALTA)
+
+    pares = sorted({(*sitio(a), "") for a in dudosos} | {(*sitio(a), a["host"]) for a in dudosos})
+    res = dict(run_parallel(pedir, pares, max_workers=8, label="alta_lb",
+                            timeout=max(30.0, len(pares) / 8 * timeout * 1.5 + 15)))
+    for a in dudosos:
+        suya, inventada = res.get((*sitio(a), a["host"])), res.get((*sitio(a), ""))
+        if not isinstance(suya, dict) or not isinstance(inventada, dict) or max(suya["status"], inventada["status"]) >= 500:
+            continue                                    # sin las dos respuestas no se afirma nada
+        if _misma_huella(suya, inventada, a["host"]):
+            a["sin_alta_confirmado"] = True
+        elif 429 not in (suya["status"], inventada["status"]):
+            a["estado_web"] = "ok"
+            a["estado_web_detalle"] = (f"en uso: no sirve web en la raíz, pero el balanceador lo tiene dado de alta "
+                                       f"(contesta a {_RUTA_ALTA} con HTTP {suya['status']} y a un nombre inventado no)")
 
 
 def tls_names(ip: str, port: int = 443, timeout: float = 5.0) -> List[str]:
@@ -1703,6 +1739,7 @@ class AssetInventory:
             a["cname_reclamable"] = servicio_reclamable(a)
             a["servicio_abandonado"] = servicio_abandonado(a)
         _ajustar_sitios_unicos(activos, self.huellas, {ip for ip in self.ip_info if self.infra.is_balancer(ip)})
+        confirmar_huerfanos(activos, self.domain, float(os.getenv("HTTP_PROBE_TIMEOUT", "5")))
         self._ficheros_expuestos(activos)
         marcar_maquinas_de_produccion(activos)
         for a in activos:

@@ -187,7 +187,7 @@ def de_accion(r: Dict, tope: int = 8) -> List[Dict[str, str]]:
     for d in dominios:
         out += de_dominio(d, *{"correo_dns": ("correo", "dnssec"), "infostealer_clientes": ("robadas",),
                                "infostealer_empleados": ("robadas",), "dominio_en_volcados": ("intelx",),
-                               "dns_borrar": ("dns",), "ip_privada_dns": ("dns",), "dominio_parecido": ("urlscan", "certs"),
+                               "dns_borrar": ("dns",), "ip_privada_dns": ("dns",), "www_sin_destino": ("dns", "web"), "dominio_parecido": ("urlscan", "certs"),
                                "certificado_emisor_nuevo": ("certs",), "servicio_caido": ("urlscan",)}.get(tipo, ()))
     if tipo == "servicio_caido":
         out += [f for h in _nombres(r)[:3] for f in de_dominio(h, "dns")]

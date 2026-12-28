@@ -1430,6 +1430,12 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
                                                     and "sin riesgo" not in str(b.get("motivo", "")).lower()
                                                     for b in borrar) else None,
                          origen=higiene, elementos=[b.get("host") for b in borrar]))
+    con_www = [a for a in acciones.get("arreglar") or [] if a.get("www_de")]
+    if con_www:
+        recs.append(_rec("www_sin_destino", f"www_sin_destino:{dominio}",
+                         f"{len(con_www)} nombre(s) de {dominio} con www que dan error, y sin www funcionan.",
+                         _lista((f"{a['host']}: {_corto(a.get('motivo'), 260)}" for a in con_www), donde=lista_dns), dominio,
+                         origen=higiene, elementos=[a["host"] for a in con_www]))
     privadas = [f"{a.get('host')} → {a.get('ip')}" for k in ("arreglar", "revisar") for a in acciones.get(k) or []
                 if re.search(r"privada|red interna", str(a.get("motivo", "")), re.I)]
     if privadas:

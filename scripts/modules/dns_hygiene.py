@@ -52,6 +52,8 @@ log = get_logger()
 
 # Estados web que significan "este DNS no sirve a nadie".
 ESTADOS_HUERFANOS = ("sin_backend",)
+# El mismo nombre sin «www.» tiene una web que funciona.
+_WEB_VIVA = ("ok", "redirige", "restringido")
 # Estados que significan "hay algo pero está mal".
 ESTADOS_ROTOS = ("caido", "solo_http", "backend_apagado")
 # Nombres de servicio de Microsoft 365 / Exchange Online: existen para el correo
@@ -453,6 +455,7 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
     apuntados = apuntados if apuntados is not None else apuntados_por_otros(activos)
     borrar, arreglar, revisar, migrados, ok, inactivos = [], [], [], [], [], []
     propias = ips_propias_por_certificado(activos, dominios_propios)
+    vivos = {a["host"] for a in activos if a.get("estado_web") in _WEB_VIVA}
     for a in activos:
         host = a["host"]
         ip = " ".join(a.get("ips", []) + a.get("ipv6", []))
@@ -511,7 +514,8 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
                                  accion="mover el registro a la zona DNS interna (o borrarlo del DNS público)"))
             continue
         igual_a_todo = a.get("responde_igual_a_todo")     # servidor de un solo sitio (ver asset_inventory)
-        if en_config and (est_web in ESTADOS_HUERFANOS
+        # Si /robots.txt confirma que el balanceador no lo conoce, el código está desfasado: a revisar.
+        if en_config and not a.get("sin_alta_confirmado") and (est_web in ESTADOS_HUERFANOS
                           or (igual_a_todo and est_web in ("sin_contenido", "restringido"))):
             # Declarado en las reglas del balanceador: el nombre está en uso.
             # Sigue el análisis (certificado, entorno…) como un activo normal.
@@ -536,7 +540,17 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
                                            "no borrar el DNS hasta confirmarlo",
                                     dudas=dudas))
                 continue
-            borrar.append(dict(base, motivo=f"huérfano: {a.get('estado_web_detalle', '')}{sin_rastro}",
+            bueno = host.removeprefix("www.")
+            if bueno != host and bueno in vivos and host not in (en_uso or {}):
+                # No es basura: alguien puede escribirlo o tenerlo guardado.
+                arreglar.append(dict(base, www_de=bueno, motivo=(
+                    f"es {bueno} con www delante: {bueno} funciona y este no ({a.get('estado_web_detalle', '')}). "
+                    "Algún navegador puede saltar solo a la buena; los demás enseñan un error"),
+                    accion=f"redirigirlo a {bueno} con un certificado que incluya {host}, o borrar el registro si no se quiere"))
+                continue
+            igual = ", lo mismo que a un nombre inventado" + (", también en /robots.txt" if a.get("sin_alta_confirmado") else "")
+            borrar.append(dict(base, motivo=f"huérfano: {a.get('estado_web_detalle', '')}{igual}. Que dé error no lo retira: "
+                                            f"el nombre sigue publicado en el DNS{sin_rastro}",
                                accion="borrar el registro (o configurar el backend si debe existir)"))
             continue
         if est_web == "sitio_por_defecto" and en_config:
