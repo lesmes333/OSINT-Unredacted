@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.modules import codigo_org, comprobar_correos, darkweb_monitor, estado, exposure, github_org  # noqa: E402
-from scripts.modules import darkweb_forums as df, darkweb_sources as dw, dominios_parecidos as dp  # noqa: E402
+from scripts.modules import darkweb_forums as df, darkweb_sources as dw, dominios_parecidos as dp, pastes  # noqa: E402
 from scripts.modules import identidad, ioc_extractor, pivot, socradar, tor_utils, vigilancia as vig  # noqa: E402
 
 D = "acme.com"
@@ -153,7 +153,8 @@ class TestContrasenas(Base):
         pagina = R(f"<ul><li>{VOLCADO}</li></ul>")
         with mock.patch.object(dw, "buscar_ransomlook", return_value=vacio), mock.patch.object(dw, "check_hudson_rock", return_value=vacio), \
                 mock.patch.object(dw, "check_pulsedive", return_value=vacio), mock.patch.object(dw, "search_telegram", return_value=vacio), \
-                mock.patch.object(df, "load_forum_targets", return_value=[foro]), mock.patch.object(dw, "paste_con_buscador", return_value=True), \
+                mock.patch.object(df, "load_forum_targets", return_value=[foro]), mock.patch.object(pastes, "con_buscador", return_value=True), \
+                mock.patch.object(pastes, "SITIOS", [("A", "https://a.example/{q}")]), mock.patch.object(pastes, "request_with_retry", return_value=pagina), \
                 mock.patch.object(dw, "request_with_retry", return_value=pagina), mock.patch.object(df, "request_with_retry", return_value=pagina):
             r = dw.run_full_darkweb_scan(D, use_tor=False)
         self.assertTrue(r["forum_hits"] and r["paste_hits"])
@@ -404,9 +405,9 @@ class TestSinComprobar(Base):
         self.assertEqual((est["consulta"]["estado"], est["consulta"]["hechas"], est["consulta"]["previstas"]), (estado.PARCIAL, 1, 2))
 
     def test_vigilancia_pastes_cuenta_todos_los_sitios(self):
-        with mock.patch.object(dw, "PASTE_SITES_CLEARNET", [("A", "https://a.example/{q}"), ("B", "https://b.example/{q}")]), \
-                mock.patch.object(dw, "paste_con_buscador", side_effect=lambda n, _t: n == "A"), \
-                mock.patch.object(tor_utils, "request_with_retry", return_value=R("<html></html>")):
+        with mock.patch.object(pastes, "SITIOS", [("A", "https://a.example/{q}"), ("B", "https://b.example/{q}")]), \
+                mock.patch.object(pastes, "con_buscador", side_effect=lambda n, _t: n == "A"), \
+                mock.patch.object(pastes, "request_with_retry", return_value=R("<html></html>")):
             est = vig.fuente_pastes([{"valor": "AcmeChecker", "tipo": "termino"}], [], self.CTX)[1]
         self.assertEqual((est["consulta"]["estado"], est["consulta"]["previstas"]), (estado.PARCIAL, 2))
 

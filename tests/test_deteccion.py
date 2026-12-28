@@ -21,7 +21,7 @@ from unittest import mock
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
-from scripts.modules import cambios_amenazas, darkweb_sources as dw, recomendaciones as rec  # noqa: E402
+from scripts.modules import cambios_amenazas, darkweb_sources as dw, pastes, recomendaciones as rec  # noqa: E402
 from scripts.modules import cve_exploit  # noqa: E402
 from scripts.modules.fingerprint import ordenar_hosts  # noqa: E402
 
@@ -267,17 +267,17 @@ class TestPasteConBuscador(unittest.TestCase):
     """Un sitio de pastes solo cuenta si su buscador distingue lo que existe de lo que no."""
 
     def _probar(self, pagina):
-        dw._PASTE_BUSCA.clear()
+        pastes._BUSCA.clear()
         resp = lambda _s, url, **_k: mock.Mock(text=pagina(url))  # noqa: E731
-        with mock.patch.object(dw, "request_with_retry", side_effect=resp), \
-             mock.patch.object(dw, "_tu_clearnet_session", return_value=None):
-            return dw.paste_con_buscador("SitioX", "https://pastes.example/search?q={q}")
+        with mock.patch.object(pastes, "request_with_retry", side_effect=resp), \
+             mock.patch.object(pastes, "clearnet_session", return_value=None):
+            return pastes.con_buscador("SitioX", "https://pastes.example/search?q={q}")
 
     def test_buscador_real(self):
         from urllib.parse import unquote_plus
         def pagina(url):
             q = unquote_plus(url.split("q=")[1])
-            if q == dw._PASTE_CONTROL:
+            if q == pastes.CONTROL:
                 return f"<html><li>Volcado de 2024 con 300 cuentas de {q} y sus claves, descargar aquí</li></html>"
             return "<html><p>Sin resultados</p></html>"
         self.assertTrue(self._probar(pagina))
@@ -287,7 +287,7 @@ class TestPasteConBuscador(unittest.TestCase):
         self.assertFalse(self._probar(lambda url: "<html><p>Bienvenido al sitio de pastes más rápido</p></html>"))
         eco = lambda url: f"<html><p>Search results for {unquote_plus(url.split('q=')[1])}</p></html>"  # noqa: E731
         self.assertFalse(self._probar(eco))
-        dw._PASTE_BUSCA.clear()
+        pastes._BUSCA.clear()
 
 
 class TestPuertosNuevos(unittest.TestCase):

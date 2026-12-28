@@ -177,6 +177,7 @@ class TestCompletarDespues(te.Base):
         victima = [{"grupo": "g", "victima": "acme.com", "coincidencia": "dominio"}]
         casos = [{}, {"check_pulsedive": {"status": "success", "risk": "low"}},
                  {"search_paste_sites": [{"url": "https://pastes.example/1"}]},
+                 {"search_paste_sites": [{"url": "https://pastes.example/1", "incluye_contrasena": True}]},
                  {"search_telegram": {"hits": [{"variante": te.D}], "mode": "web"}},
                  {"search_telegram": {"hits": [{"variante": "acme"}], "mode": "web"}},
                  {"buscar_ransomlook": {"hits": victima, "a_revisar": [], "consulta": OK}},

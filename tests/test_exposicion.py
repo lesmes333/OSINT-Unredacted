@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.modules import browser_fetch, darkweb_monitor, estado, exposure, onion_selfheal, tor_utils  # noqa: E402
-from scripts.modules import darkweb_forums as df, darkweb_sources as dw  # noqa: E402
+from scripts.modules import darkweb_forums as df, darkweb_sources as dw, telegram_web  # noqa: E402
 from scripts.modules import entities  # noqa: E402
 
 D = "acme.com"
@@ -517,16 +517,16 @@ class TestFuentesHtml(Base):
     def test_telegram_no_guarda_contrasenas_ni_partidas_por_el_corte(self):
         texto = "x" * 370 + f" persona@{D}:MiClaveSecreta99 fin"
         msg = {"text": texto, "link": "https://t.me/canal/1", "fecha": "2026-01-01"}
-        with mock.patch.object(dw, "_telegram_channels", return_value=["canal"]), \
-                mock.patch.object(dw, "request_with_retry", return_value=Resp("<html></html>")), \
-                mock.patch.object(dw, "_parse_telegram_messages", return_value=[msg]):
+        with mock.patch.object(telegram_web, "_telegram_channels", return_value=["canal"]), \
+                mock.patch.object(telegram_web, "request_with_retry", return_value=Resp("<html></html>")), \
+                mock.patch.object(telegram_web, "_parse_telegram_messages", return_value=[msg]):
             hits = dw.search_telegram_leak_channels(D)
         self.assertEqual(len(hits), 1)
         self.assertNotIn("MiClave", json.dumps(hits))
 
     def test_canal_de_telegram_sin_vista_publica(self):
-        with mock.patch.object(dw, "_telegram_channels", return_value=["canal"]), \
-                mock.patch.object(dw, "request_with_retry", return_value=Resp("<html>Contact @canal</html>")):
+        with mock.patch.object(telegram_web, "_telegram_channels", return_value=["canal"]), \
+                mock.patch.object(telegram_web, "request_with_retry", return_value=Resp("<html>Contact @canal</html>")):
             info = {}
             self.assertEqual(dw.search_telegram_leak_channels(D, info=info), [])
         self.assertEqual(info["consulta"]["estado"], estado.NO_COMPROBADO)

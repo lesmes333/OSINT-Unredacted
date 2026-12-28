@@ -43,9 +43,23 @@ from urllib.parse import quote_plus
 
 import requests
 
-from . import ajustes_locales, estado
+from . import estado, pastes
 from .ioc_extractor import CLAVE_OCULTA, TEXTO_OCULTO, extract_iocs, ocultar_credenciales
-from .utils import escribir_atomico, get_logger, motivo_de_red, ocultar_secretos, run_parallel
+from .utils import get_logger, motivo_de_red, ocultar_secretos, run_parallel
+from .vigilancia_cache import (  # noqa: F401 (también se usan desde aquí)
+    Cache,
+)
+from .vigilancia_ip import (  # noqa: F401 (también se usan desde aquí)
+    HUDSON, UA, _hudson, comprobar_ja3, enriquecer_ip, enriquecer_ips, herramientas_ja3, redes_comunes, resumen_ip,
+    texto_ja3,
+)
+from .vigilancia_clases import (  # noqa: F401 (también se usan desde aquí)
+    CLASES, TERMINOS_FRAUDE, _RE_FRAUDE, _RE_FRAUDE_FUERTE, _dedup, _marca, aparece, aplicar_contexto, clase_de,
+    es_amplio, es_compuesto, exigir_contexto, graduar, separar_revisadas,
+)
+from .vigilancia_texto import (  # noqa: F401 (también se usan desde aquí)
+    _md, a_html, a_markdown, donde, por_clase, sin_resultado, texto_denuncias,
+)
 
 log = get_logger()
 
@@ -57,37 +71,6 @@ TIPOS = ("terminos", "ja3", "correos", "usuarios", "dominios", "ips")
 _SINGULAR = {"terminos": "termino", "ja3": "ja3", "correos": "correo",
              "usuarios": "usuario", "dominios": "dominio", "ips": "ip"}
 
-# Cómo se ofrece en el sector de cada organización lo que se roba (ajustes_locales.json).
-_RE_PROPIO = "".join(r"\s+".join(map(re.escape, p.split())) + "|" for p in ajustes_locales.lista("contexto_fraude"))
-
-# Términos genéricos del fraude con cuentas (relleno de credenciales): con ellos
-# se DESCUBREN canales de Telegram; no se buscan como coincidencia.
-TERMINOS_FRAUDE = [
-    "checker", "combolist", "combo", "config", "OpenBullet", "SilverBullet",
-    "logs", *ajustes_locales.lista("busquedas_fraude"),
-]
-
-# Palabras que convierten una mención del nombre de la empresa en algo que mirar.
-# Un nombre de marca o un dominio aparecen en miles de sitios legítimos; solo
-# cuentan como coincidencia verificada si el texto habla de cuentas o de ataque.
-_RE_FRAUDE = re.compile(
-    r"(?i)\b(checkers?|combo(?:list)?s?|configs?|openbullet|silverbullet|\.loli|\.svb|\.anom|crack(?:ed|ing)?|"
-    r"brute(?:force)?|stealer|logs?|dump(?:ed)?|leak(?:ed|s)?|breach|hits?|proxies|proxyless|capture|accounts?|accs?|"
-    r"cuentas?|filtrad[oa]s?|credenciales|credentials|passwords?|contrase[nñ]as?|vendo|se\s+vende|sell(?:ing)?|"
-    r"for\s+sale|" + _RE_PROPIO + r"carding|fullz|бесплатн\w*|аккаунт\w*|чекер\w*|брут\w*)\b")
-
-# Vocabulario que casi solo se usa hablando de fraude con cuentas. «password»,
-# «dump» o «logs» salen en cualquier README; «combolist» u «OpenBullet», no.
-_RE_FRAUDE_FUERTE = re.compile(
-    r"(?i)\b(checkers?|combo(?:list)?s?|openbullet|silverbullet|\.loli|\.svb|\.anom|crack(?:ed|ing)?|"
-    r"brute(?:force)?|stealer|proxyless|carding|fullz|se\s+vende|for\s+sale|" + _RE_PROPIO +
-    r"чекер\w*|брут\w*)\b")
-
-# Capas donde casi todo lo publicado es legítimo (código abierto, páginas
-# analizadas por terceros): ahí una palabra suelta no basta como contexto.
-CAPAS_LEGITIMAS = ("github", "urlscan")
-
-UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
 _RE_CORREO = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
@@ -229,15 +212,6 @@ def vacia(lista: Dict) -> bool:
     return not elementos(lista)
 
 
-# ============================================================
-# Verificación y saneado
-# ============================================================
-def aparece(texto: str, termino: str) -> bool:
-    """¿El término está en el texto como palabra completa y fuera de un bloque opaco?"""
-    from .darkweb_sources import _buscar_variante
-    return _buscar_variante(texto or "", termino) >= 0
-
-
 _RE_ECO = re.compile(
     r"(?i)(search(ed)?\s+(results?\s+)?for|results?\s+for|no\s+results|nothing\s+found|not\s+found|"
     r"0\s+results|did\s+not\s+match|resultados?\s+(de|para)|sin\s+resultados|no\s+se\s+encontr|"
@@ -310,18 +284,6 @@ def sanear(texto: str, propios: List[str], ancho: int = 300, centro: str = "") -
     return trozo[ini:fin].strip(), hay_clave
 
 
-def donde(hit: Dict) -> str:
-    """Ubicación que se puede enseñar en un informe. Si el hallazgo lleva
-    contraseñas no se da la dirección del volcado: solo el tipo de sitio."""
-    if hit.get("incluye_contrasena"):
-        capa = hit.get("capa", "")
-        return {"telegram": "canal de Telegram de listas de credenciales",
-                "infostealers": "registro de un equipo infectado (infostealer)",
-                "foros": "foro de credenciales", "pastes": "sitio de pastes",
-                "buscadores_onion": "servicio .onion"}.get(capa, "fuente de credenciales")
-    return hit.get("url") or hit.get("fuente", "")
-
-
 def huella(hit: Dict) -> str:
     """Identificador estable de una coincidencia (para saber si ya se vio)."""
     base = f"{hit.get('termino', '').lower()}|{hit.get('fuente', '')}|{hit.get('url') or hit.get('extracto', '')[:120]}"
@@ -378,89 +340,6 @@ def _tor_vivo() -> bool:
             return True
     except OSError:
         return False
-
-
-# ============================================================
-# Caché diaria (fuentes con cuota)
-# ============================================================
-# Cuánto se recuerda cada cosa. No es para darla por buena otro día (eso lo decide
-# `vigente`): sirve para repartir entre escaneos lo que no cabe en uno solo y para
-# conservar, con su fecha, lo último que se supo de un término sin volver a consultar.
-_DIAS = 86400
-_RETENCION = {"intelx": 365 * _DIAS, "intelx_visto": 365 * _DIAS, "ip": 90 * _DIAS, "intelx_gasto": 2 * _DIAS}
-_RETENCION_FECHA = 90 * _DIAS       # solo «cuándo se consultó», sin el contenido
-_CON_FECHA = ("foros", "foros_recortado", "leaksite", "telegram_termino", "hudson_termino")
-_CERROJO_CACHE = threading.Lock()
-
-
-class Cache:
-    """Caché en disco por (fuente, clave) con caducidad. Evita repetir en el día
-    las consultas a servicios con cuota (segundo pase, --pivot, reintento de una
-    fuente). Nunca cruza de un día a otro: ver `vigente`."""
-
-    def __init__(self, directorio: str = None, ttl_h: float = 20):
-        self.ruta = os.path.join(directorio, ".vigilancia_cache.json") if directorio else ""
-        self.ttl = ttl_h * 3600
-        self.datos: Dict[str, Dict] = self._de_disco()
-
-    def _de_disco(self) -> Dict[str, Dict]:
-        if not self.ruta or not os.path.isfile(self.ruta):
-            return {}
-        try:
-            with open(self.ruta, encoding="utf-8") as fh:
-                d = json.load(fh)
-        except (OSError, ValueError) as e:
-            log.warning("   [!] Caché de vigilancia ilegible (%s): se empieza de cero", e)
-            return {}
-        return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
-
-    def vigente(self, e: Dict, ttl: float = None) -> bool:
-        """La caché sirve para no repetir una consulta EL MISMO DÍA (segundo pase,
-        reintento de una fuente). Un escaneo de otro día vuelve a mirarlo todo:
-        lo de ayer nunca se da por comprobado hoy."""
-        if not e or os.getenv("VIGILANCIA_SIN_CACHE", "") in ("1", "true", "si", "sí"):
-            return False
-        t = e.get("t", 0)
-        return (time.time() - t < (self.ttl if ttl is None else ttl)
-                and time.strftime("%Y%m%d", time.localtime(t)) == time.strftime("%Y%m%d"))
-
-    def leer(self, fuente: str, clave: str):
-        e = self.datos.get(f"{fuente}|{clave.lower()}")
-        return e.get("v") if self.vigente(e) else None
-
-    def ultimo(self, fuente: str, clave: str) -> Tuple[float, object]:
-        """(cuándo, qué) de la última vez que se consultó, sea del día que sea.
-        (0, None) si nunca. NO vale como resultado de hoy."""
-        e = self.datos.get(f"{fuente}|{clave.lower()}") or {}
-        return float(e.get("t") or 0), e.get("v")
-
-    def guardar(self, fuente: str, clave: str, valor) -> None:
-        with _CERROJO_CACHE:
-            self.datos[f"{fuente}|{clave.lower()}"] = {"t": time.time(), "v": valor}
-
-    def _depurar(self) -> Dict[str, Dict]:
-        ahora, vivos = time.time(), {}
-        for k, e in self.datos.items():
-            fuente, edad = k.split("|", 1)[0], ahora - float(e.get("t") or 0)
-            if edad < _RETENCION.get(fuente, self.ttl):
-                vivos[k] = e
-            elif fuente in _CON_FECHA and edad < _RETENCION_FECHA:
-                vivos[k] = {"t": e["t"], "v": None}
-        return vivos
-
-    def volcar(self) -> None:
-        """Escribe la caché fundida con la que haya en disco: otra pasada (la diaria,
-        la comprobación de correos) puede haber guardado lo suyo mientras tanto."""
-        if not self.ruta:
-            return
-        with _CERROJO_CACHE:
-            for k, e in self._de_disco().items():
-                if float(e.get("t") or 0) > float((self.datos.get(k) or {}).get("t") or 0):
-                    self.datos[k] = e
-            try:
-                escribir_atomico(self.ruta, json.dumps(self._depurar()))
-            except (OSError, TypeError, ValueError) as e:
-                log.warning("   [!] No se pudo guardar la caché de vigilancia: %s", e)
 
 
 # ============================================================
@@ -679,24 +558,12 @@ def fuente_foros(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List
 
 def fuente_pastes(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List[Dict], Dict]:
     nombre = "Sitios de pastes"
-    from . import darkweb_sources as ds
-    from .tor_utils import request_with_retry, clearnet_session
-    sitios = list(ds.PASTE_SITES_CLEARNET) + (list(ds.PASTE_SITES_ONION) if ctx.get("tor") else [])
-
-    def _buscar(sitio, item):
-        name, tmpl = sitio
-        onion = ".onion" in tmpl
-        sess = ds._tor_session(timeout=20) if onion else clearnet_session()
-        url = tmpl.format(q=quote_plus(item["valor"]))
-        r = request_with_retry(sess, url, timeout=15, retries=1, rotate_circuit_on_fail=onion, accept_status=(200,))
-        if r is None:
-            return None
-        return [h for h in ds._extract_hits(r.text, [item["valor"]], name, url, onion)
-                if not es_eco(h.get("extracto", ""), item["valor"])]
-
+    sitios = pastes.sitios(bool(ctx.get("tor")))
+    if not sitios:
+        return [], _estado(nombre, [], [i["valor"] for i in items], "omitida", pastes.SIN_SITIOS)
     # Solo cuentan los sitios cuyo buscador funciona (control positivo y negativo):
     # los que devuelven la misma página para todo no «buscan sin resultado», no buscan.
-    vivos = [s for s, ok in run_parallel(lambda s: ds.paste_con_buscador(s[0], s[1]), sitios,
+    vivos = [s for s, ok in run_parallel(lambda s: pastes.con_buscador(s[0], s[1]), sitios,
                                          max_workers=6, label="vig_pastes_control", timeout=90) if ok is True]
     if not vivos:
         return [], _estado(nombre, [], [i["valor"] for i in items], "error",
@@ -706,13 +573,16 @@ def fuente_pastes(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
 
     def _uno(tarea):
         item, sitio = tarea
-        res = _buscar(sitio, item)
+        res = pastes.buscar(sitio[0], sitio[1], item["valor"], 1)
         if res is None:
             return None
-        return [_hit(item, "pastes", f"paste:{sitio[0]}", h.get("extracto", ""), propios, url=h.get("url", ""))
-                for h in res]
+        if res.total > res.vistos:
+            recortados.append(item["valor"])
+        return [_hit(item, "pastes", f"paste:{sitio[0]}", h.get("extracto", ""), propios, url=h.get("url", ""),
+                     fecha=h.get("fecha", "")) for h in res.hits]
 
     hits, hechos, contestadas = [], set(), 0
+    recortados: List[str] = []
     for (item, _s), res in run_parallel(_uno, [(i, s) for i in items for s in vivos], max_workers=6,
                                          label="vig_pastes", timeout=ctx["presupuestos"]["pastes"]):
         if isinstance(res, list):
@@ -725,7 +595,8 @@ def fuente_pastes(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
     est = _estado(nombre, [i["valor"] for i in items if i["valor"] in hechos], pendientes,
                   "ok" if not motivos else "parcial", "; ".join(motivos),
                   len(hits), detalle=f"{len(vivos)} de {len(sitios)} sitios respondían: "
-                                     + ", ".join(s[0] for s in vivos),
+                                     + ", ".join(s[0] for s in vivos)
+                                     + (". " + _aviso_recorte(recortados, "se leen los primeros por relevancia") if recortados else ""),
                   hechas=contestadas, previstas=len(items) * len(sitios))
     est["fuentes_caidas"] = [f"paste:{s[0]}" for s in sitios if s not in vivos]
     return hits, est
@@ -1392,42 +1263,6 @@ def fuente_telegram(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[L
                          hechas=min(contestadas, max(0, previstas - 1)) if fallo_cliente else contestadas, previstas=previstas)
 
 
-HUDSON = "https://cavalier.hudsonrock.com/api/json/v2/osint-tools"
-
-
-def _hudson(ruta: str, params: Dict, cache: "Cache") -> Optional[List[Dict]]:
-    """Consulta gratuita de infostealers. Devuelve los equipos (sin contraseñas,
-    sin usuarios y sin nombre de equipo) o None si el servicio no contestó."""
-    clave = "|".join(f"{k}={v}" for k, v in sorted(params.items()))
-    ya = cache.leer("hudson:" + ruta, clave) if cache is not None else None
-    if ya is not None:
-        return ya
-    from .personas import turno_hudson
-    try:
-        with turno_hudson():        # un solo turno para todo el proceso: correos, dominios y vigilancia
-            r = requests.get(f"{HUDSON}/{ruta}", params=params, headers={"User-Agent": UA}, timeout=20)
-    except Exception as e:  # noqa: BLE001
-        log.debug("Hudson Rock: %s", ocultar_secretos(e)[:80])
-        return None
-    # «No infectado» se contesta con 200 y la lista vacía. Un 404 es que esa dirección de la
-    # API ya no existe, y una página de aviso con código 200 tampoco dice nada.
-    try:
-        d = r.json() if r.status_code == 200 else None
-    except ValueError:
-        return None
-    if not isinstance(d, dict) or not isinstance(d.get("stealers"), list):
-        return None
-    equipos = [{"fecha": str(e.get("date_compromised") or "")[:10],
-                "sistema": str(e.get("operating_system") or "")[:60],
-                "malware": str(e.get("stealer_family") or "")[:40],
-                "servicios_corporativos": e.get("total_corporate_services"),
-                "servicios_personales": e.get("total_user_services")}
-               for e in d["stealers"] if isinstance(e, dict)]
-    if cache is not None:
-        cache.guardar("hudson:" + ruta, clave, equipos)
-    return equipos
-
-
 def fuente_infostealers(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List[Dict], Dict]:
     """¿El correo o el nombre de usuario vigilado sale en el registro de un equipo
     infectado? Aplicado a un atacante, dice si ÉL también está infectado (pasa)."""
@@ -1473,459 +1308,6 @@ FUENTES: Dict[str, Callable] = {
     "urlscan": fuente_urlscan,
     "leaksites": fuente_leaksites,
 }
-
-
-# ============================================================
-# IP de actores y huellas
-# ============================================================
-def enriquecer_ip(ip: str, cache: Cache = None) -> Dict:
-    """Todo lo que las fuentes ya contratadas saben de una IP ajena: denuncias,
-    operador, si es proxy/VPN/Tor, puertos vistos y campañas que la citan."""
-    if cache is not None:
-        ya = cache.leer("ip", ip)
-        if ya is not None and not ya.get("sin_datos"):      # con una fuente a medias se vuelve a intentar
-            return ya
-    out: Dict = {"ip": ip, "fuentes": [], "sin_datos": []}
-
-    def _get(nombre, url, **kw):
-        try:
-            r = requests.get(url, timeout=15, **kw)
-            if r.status_code == 200:
-                d = r.json()
-                out["fuentes"].append(nombre)
-                return d
-            out["sin_datos"].append(f"{nombre}: HTTP {r.status_code}")
-        except Exception as e:  # noqa: BLE001
-            out["sin_datos"].append(f"{nombre}: {motivo_de_red(e, 50)}")
-        return None
-
-    k = os.getenv("ABUSEIPDB_API_KEY", "")
-    if k:
-        d = (_get("AbuseIPDB", "https://api.abuseipdb.com/api/v2/check", headers={"Key": k, "Accept": "application/json"},
-                  params={"ipAddress": ip, "maxAgeInDays": "180", "verbose": ""}) or {}).get("data") or {}
-        if d:
-            out["abuseipdb"] = {
-                "nota": d.get("abuseConfidenceScore", 0), "denuncias": d.get("totalReports", 0) or 0,
-                "denunciantes": d.get("numDistinctUsers", 0), "ultima": str(d.get("lastReportedAt") or "")[:19],
-                "pais": d.get("countryCode", ""), "operador": d.get("isp", ""), "uso": d.get("usageType", ""),
-                "tor": bool(d.get("isTor")), "dominio": d.get("domain", ""),
-                "reportes": [{"fecha": str(r.get("reportedAt") or "")[:19], "categorias": r.get("categories") or [],
-                              "comentario": re.sub(r"\s+", " ", r.get("comment") or "")[:220]}
-                             for r in (d.get("reports") or [])[:8]]}
-    k = os.getenv("IPINFO_API_KEY", "")
-    if k:
-        d = _get("IPinfo", f"https://ipinfo.io/{ip}", params={"token": k}) or {}
-        if d:
-            priv = d.get("privacy") or {}
-            out["ipinfo"] = {"ciudad": d.get("city", ""), "region": d.get("region", ""), "pais": d.get("country", ""),
-                             "org": d.get("org", ""), "nombre": d.get("hostname", ""),
-                             "privacidad": {x: priv.get(x) for x in ("vpn", "proxy", "tor", "relay", "hosting")
-                                            if x in priv}}
-    k = os.getenv("IPDATA_API_KEY", "")
-    if k:
-        d = _get("IPdata", f"https://api.ipdata.co/{ip}", params={"api-key": k}) or {}
-        if d:
-            th, asn = d.get("threat") or {}, d.get("asn") or {}
-            out["ipdata"] = {"pais": d.get("country_name", ""), "ciudad": d.get("city", ""),
-                             "asn": asn.get("asn", ""), "operador": asn.get("name", ""), "tipo_red": asn.get("type", ""),
-                             "movil": (d.get("carrier") or {}).get("name", ""),
-                             "amenaza": {x: th.get(x) for x in ("is_tor", "is_vpn", "is_proxy", "is_datacenter",
-                                                                "is_anonymous", "is_known_attacker", "is_known_abuser",
-                                                                "is_threat", "is_bogon", "is_icloud_relay") if x in th},
-                             "listas": [b.get("name", "") for b in th.get("blocklists") or [] if isinstance(b, dict)][:8]}
-    d = _get("Shodan InternetDB", f"https://internetdb.shodan.io/{ip}")
-    if d:
-        out["internetdb"] = {"puertos": sorted(d.get("ports") or []), "nombres": sorted(d.get("hostnames") or [])[:10],
-                             "etiquetas": d.get("tags") or [], "vulns": sorted(d.get("vulns") or [])[:10],
-                             "cpes": (d.get("cpes") or [])[:10]}
-    elif any(s.startswith("Shodan InternetDB: HTTP 404") for s in out["sin_datos"]):
-        out["sin_datos"] = [s for s in out["sin_datos"] if not s.startswith("Shodan InternetDB")]
-        out["fuentes"].append("Shodan InternetDB")
-        out["internetdb"] = {"puertos": [], "nombres": [], "etiquetas": [], "vulns": [], "cpes": [],
-                             "nota": "Shodan no tiene nada de esta IP"}
-    k = os.getenv("ALIENVAULT_API_KEY", "")
-    if k:
-        d = _get("AlienVault OTX", f"https://otx.alienvault.com/api/v1/indicators/IPv4/{ip}/general",
-                 headers={"X-OTX-API-KEY": k}) or {}
-        if d:
-            pulsos = (d.get("pulse_info") or {}).get("pulses") or []
-            out["otx"] = {"pulsos": len(pulsos), "reputacion": d.get("reputation"),
-                          "campanas": [{"nombre": str(p.get("name") or "")[:120], "creado": str(p.get("created") or "")[:10],
-                                        "etiquetas": (p.get("tags") or [])[:6],
-                                        "familias": [m.get("display_name", "") for m in p.get("malware_families") or []
-                                                     if isinstance(m, dict)][:4],
-                                        "adversario": p.get("adversary", "")}
-                                       for p in pulsos[:8]]}
-    equipos = _hudson("search-by-ip", {"ip": ip}, cache)
-    if equipos is not None:
-        out["fuentes"].append("Hudson Rock")
-        out["infostealer"] = {"equipos": len(equipos), "fechas": sorted({e["fecha"] for e in equipos if e["fecha"]})}
-    else:
-        out["sin_datos"].append("Hudson Rock: no contestó")
-    # Una fuente que hoy no contesta no es «cero denuncias»: se conserva lo último que
-    # dijo, con su fecha. Si no, mañana parecería que la IP acaba de empezar a atacar.
-    if cache is not None and out["sin_datos"]:
-        cuando, previa = cache.ultimo("ip", ip)
-        for bloque in ("abuseipdb", "ipinfo", "ipdata", "internetdb", "otx", "infostealer"):
-            if bloque not in out and isinstance(previa, dict) and previa.get(bloque):
-                out[bloque] = previa[bloque]
-                out.setdefault("conservado", {})[bloque] = ((previa.get("conservado") or {}).get(bloque)
-                                                           or time.strftime("%Y-%m-%d", time.localtime(cuando)))
-    out["resumen"] = resumen_ip(out)
-    if cache is not None and out["fuentes"]:
-        cache.guardar("ip", ip, out)
-    return out
-
-
-def resumen_ip(e: Dict) -> Dict:
-    """Lo que se lee de un vistazo: dónde, de quién, de qué tipo y qué se le atribuye."""
-    ab, ii, idt, idb, otx = (e.get(k) or {} for k in ("abuseipdb", "ipinfo", "ipdata", "internetdb", "otx"))
-    am, pr = idt.get("amenaza") or {}, ii.get("privacidad") or {}
-    marcas = []
-    if am.get("is_tor") or pr.get("tor") or ab.get("tor"):
-        marcas.append("Tor")
-    if am.get("is_vpn") or pr.get("vpn"):
-        marcas.append("VPN")
-    if am.get("is_proxy") or pr.get("proxy"):
-        marcas.append("proxy")
-    if am.get("is_datacenter") or pr.get("hosting") or "data center" in str(ab.get("uso", "")).lower():
-        marcas.append("centro de datos")
-    uso = str(ab.get("uso") or "")
-    tipo_red = str(idt.get("tipo_red") or "")
-    # El campo «móvil» de IPdata es el NOMBRE del operador móvil del grupo, no una
-    # prueba de que la IP sea de la red móvil: solo se afirma si la fuente de uso lo dice.
-    if "mobile" in uso.lower():
-        marcas.append("red móvil")
-    elif "fixed line" in uso.lower() or tipo_red == "isp":
-        marcas.append("línea de operador (fija" + (" o móvil: el operador da ambos servicios)" if idt.get("movil") else ")"))
-    if am.get("is_known_attacker") or am.get("is_known_abuser"):
-        marcas.append("en listas de atacantes")
-    return {
-        "pais": ab.get("pais") or ii.get("pais") or idt.get("pais") or "",
-        "ciudad": ii.get("ciudad") or idt.get("ciudad") or "",
-        "operador": min((o for o in (ab.get("operador"), idt.get("operador")) if o), key=len, default="") or ii.get("org") or "",
-        "rdns": ii.get("nombre") or "",
-        "asn": idt.get("asn") or (str(ii.get("org") or "").split(" ")[0] if str(ii.get("org") or "").startswith("AS") else ""),
-        "tipo": ", ".join(dict.fromkeys(marcas)) or "sin clasificar",
-        "denuncias": ab.get("denuncias", 0), "nota": ab.get("nota", 0), "ultima_denuncia": ab.get("ultima", ""),
-        "puertos": idb.get("puertos") or [], "nombres": idb.get("nombres") or [],
-        "campanas": [c["nombre"] for c in otx.get("campanas") or []],
-        "listas": idt.get("listas") or [],
-        "denuncias_comprobadas": bool(ab),      # False = «0 denuncias» significa que no se pudo preguntar
-        # Equipos infectados que salieron a Internet por esta IP (en una IP de
-        # proxy residencial son VÍCTIMAS usadas como salida, no el atacante).
-        "equipos_infectados": (e.get("infostealer") or {}).get("equipos", 0),
-        "infecciones": (e.get("infostealer") or {}).get("fechas") or [],
-    }
-
-
-def enriquecer_ips(ips: List[str], cache: Cache = None, tope: int = 40) -> Dict:
-    fichas, todas = {}, list(dict.fromkeys(ips))
-    for ip in todas[:tope]:
-        fichas[ip] = enriquecer_ip(ip, cache)
-        time.sleep(0.3)
-    completas = sum(1 for f in fichas.values() if not f.get("sin_datos"))
-    fallan = sorted({s.split(":", 1)[0] for f in fichas.values() for s in f.get("sin_datos") or []})
-    return {"fichas": fichas, "sin_consultar": todas[tope:], "redes_comunes": redes_comunes(fichas),
-            "consulta": estado.por_cobertura(completas, len(todas), "no contestaron para alguna IP: " + ", ".join(fallan)
-                                             if fallan else f"tope de {tope} IP")
-            if completas or not fichas else estado.consulta(estado.PARCIAL, "no contestaron: " + ", ".join(fallan), 0, len(todas))}
-
-
-def redes_comunes(fichas: Dict[str, Dict]) -> List[Dict]:
-    """IP que comparten operador o red /16: sugiere un mismo actor o un mismo proveedor de proxies."""
-    grupos: Dict[str, List[str]] = {}
-    for ip, f in fichas.items():
-        r = f.get("resumen") or {}
-        clave = r.get("asn") or r.get("operador")
-        if clave:
-            grupos.setdefault(f"{clave} · {r.get('operador', '')} ({r.get('pais', '')})".strip(), []).append(ip)
-    return [{"red": k, "ips": v} for k, v in sorted(grupos.items(), key=lambda x: -len(x[1])) if len(v) > 1]
-
-
-SSLBL_JA3 = "https://sslbl.abuse.ch/blacklist/ja3_fingerprints.csv"
-
-
-def comprobar_ja3(huellas: List[str], cache: Cache = None) -> Dict:
-    """Busca cada JA3 en la lista pública de huellas de malware de abuse.ch.
-    Que no esté NO dice que sea benigna: solo que no es de una familia catalogada."""
-    out = {"fuente": "abuse.ch SSLBL", "estado": "ok", "coincidencias": {}, "comprobadas": list(huellas),
-           "consulta": estado.consulta(estado.OK)}
-    if not huellas:
-        return out
-
-    def _sin_lista(motivo: str) -> Dict:
-        out["estado"] = f"no disponible ({motivo})"
-        out["consulta"] = estado.consulta(estado.NO_COMPROBADO, motivo)
-        return out
-    tabla = cache.leer("sslbl", "ja3") if cache is not None else None
-    if tabla is None:
-        try:
-            r = requests.get(SSLBL_JA3, headers={"User-Agent": UA}, timeout=25)
-            if r.status_code != 200:
-                return _sin_lista(f"HTTP {r.status_code}")
-            tabla = {}
-            for linea in r.text.splitlines():
-                if linea.startswith("#") or "," not in linea:
-                    continue
-                p = linea.split(",")
-                if len(p) >= 4:
-                    tabla[p[0].strip().lower()] = {"primera": p[1].strip(), "ultima": p[2].strip(), "familia": p[3].strip()}
-            if not tabla:               # 200 con otra cosa dentro (página de aviso): no es una lista vacía
-                return _sin_lista("la descarga no trae ninguna huella")
-            if cache is not None:
-                cache.guardar("sslbl", "ja3", tabla)
-        except Exception as e:  # noqa: BLE001
-            return _sin_lista(motivo_de_red(e, 50))
-    out["tamano_lista"] = len(tabla)
-    for h in huellas:
-        if h.lower() in tabla:
-            out["coincidencias"][h] = tabla[h.lower()]
-    return out
-
-
-# Programas corrientes que se nombran junto a una huella en las listas públicas.
-_RE_CLIENTE_COMUN = re.compile(
-    r"(?i)\b(python[ \-]?requests|python[ \-]?urllib\d?|urllib3?|aiohttp|httpx|curl|wget|okhttp|go-http-client|golang|"
-    r"node(?:\.?js)?|axios|postman|chrome|chromium|firefox|safari|edge|java|libcurl)\b")
-
-
-def herramientas_ja3(huella_: str, hits: List[Dict]) -> List[str]:
-    """Programas de uso común a los que otros atribuyen esa huella, según el código
-    público hallado. Una huella de «curl» o de «python requests» la comparten miles de
-    clientes legítimos: sirve para filtrar, no para decir que es el mismo atacante."""
-    cuenta: Dict[str, int] = {}
-    for h in hits:
-        if h.get("termino", "").lower() != huella_.lower():
-            continue
-        texto = h.get("extracto", "")
-        pos = texto.lower().find(huella_.lower())
-        cerca = texto[max(0, pos - 100): pos + len(huella_) + 100] if pos >= 0 else ""
-        for m in {re.sub(r"[ \-]", " ", x.lower()) for x in _RE_CLIENTE_COMUN.findall(cerca)}:
-            cuenta[m] = cuenta.get(m, 0) + 1
-    return [n for n, _k in sorted(cuenta.items(), key=lambda kv: (-kv[1], kv[0]))]
-
-
-def texto_ja3(ja3: Dict, huella_: str) -> str:
-    """Qué se sabe de una huella, en una frase (la misma en todos los informes)."""
-    c = (ja3.get("coincidencias") or {}).get(huella_)
-    if c:
-        frase = f"catalogada como {c['familia']} (vista {c['primera']} → {c['ultima']})"
-    elif str(ja3.get("estado", "ok")) != "ok":
-        frase = f"no se ha podido cotejar con la lista de huellas de malware de abuse.ch: {ja3['estado']}"
-    else:
-        frase = (f"no está entre las {ja3.get('tamano_lista', '?')} huellas de malware de abuse.ch SSLBL; "
-                 "eso no la hace benigna, solo dice que no es de una familia catalogada")
-    comunes = (ja3.get("herramientas_comunes") or {}).get(huella_) or []
-    if comunes:
-        frase += (f". Otros la atribuyen a programas corrientes ({', '.join(comunes[:4])}): la comparten muchos clientes "
-                  "legítimos y por sí sola no identifica a nadie")
-    return frase
-
-
-# ============================================================
-# Grado de confianza y resumen
-# ============================================================
-def _independiente(fuente: str) -> str:
-    """Varias caras de la misma fuente cuentan como UNA al calcular el grado: el código
-    y los repositorios de GitHub, los cubos de IntelX, o los buscadores .onion, que
-    indexan las mismas páginas."""
-    f = (fuente or "").lower()
-    for base in ("github", "intelx", "tor_search"):
-        if f.startswith(base + ":"):
-            return base
-    return fuente
-
-
-def graduar(hits: List[Dict]) -> List[Dict]:
-    """Pone el grado A-D a cada coincidencia y devuelve el resumen por término.
-
-    Usa la misma escala que el grafo de entidades: el grado depende de cuántas
-    fuentes INDEPENDIENTES nombran el término y de su fiabilidad. Una
-    coincidencia no verificada (eco posible, contenido no leído) no pasa de D
-    y no ayuda a subir el grado de las demás.
-    """
-    from .entities import confidence_grade, source_tier
-    por_termino: Dict[str, List[Dict]] = {}
-    for h in hits:
-        por_termino.setdefault(h["termino"].lower(), []).append(h)
-    resumen = []
-    for grupo in por_termino.values():
-        buenas = [h for h in grupo if h.get("verificado")]
-        fuentes = sorted({_independiente(h["fuente"]) for h in buenas})
-        conjunto = confidence_grade([(f, source_tier(f)) for f in fuentes]) if fuentes else "D"
-        for h in grupo:
-            if not h.get("verificado"):
-                h["grado"] = "D"
-            else:
-                propio = confidence_grade([(h["fuente"], source_tier(h["fuente"]))])
-                h["grado"] = min(propio, conjunto)      # «A» < «B»: el conjunto solo puede mejorar
-        fechas = sorted(h["fecha"] for h in grupo if h.get("fecha"))
-        resumen.append({"termino": grupo[0]["termino"], "tipo": grupo[0]["tipo"], "coincidencias": len(grupo),
-                        "verificadas": len(buenas), "fuentes": sorted({h["fuente"] for h in grupo}),
-                        "grado": conjunto if buenas else "D",
-                        "primera_fecha": fechas[0] if fechas else "", "ultima_fecha": fechas[-1] if fechas else "",
-                        "incluye_contrasena": any(h.get("incluye_contrasena") for h in grupo)})
-    resumen.sort(key=lambda r: (r["grado"], -r["verificadas"], r["termino"].lower()))
-    return resumen
-
-
-def es_amplio(item: Dict, propios: List[str]) -> bool:
-    """¿El elemento es un nombre que aparece legítimamente por todas partes? Un
-    dominio propio, o el nombre de la marca a secas (la primera etiqueta de un
-    dominio propio). «AcmeChecker» no lo es; «acme» y «acme.com» sí."""
-    v = item["valor"].lower()
-    if item["tipo"] == "dominio":
-        return True
-    if item["tipo"] != "termino":
-        return False
-    dominios = [p.lower() for p in propios if "." in p and "@" not in p]
-    return v in _marca(dominios) or any(v == d or d.endswith("." + v) for d in dominios)
-
-
-def _marca(propios: List[str]) -> set:
-    """El nombre a secas de cada dominio: «acme» para acme.com, app.acme.com y acme.co.uk."""
-    out = set()
-    for p in propios:
-        partes = p.lower().split(".") if "." in p and "@" not in p else []
-        if len(partes) >= 3 and partes[-2] in ("co", "com", "org", "net", "gov", "gob", "edu", "ac") and len(partes[-1]) == 2:
-            partes = partes[:-1]
-        if len(partes) >= 2:
-            out.add(partes[-2])
-    return out
-
-
-def es_compuesto(item: Dict, propios: List[str]) -> bool:
-    """¿El término es «marca + palabra genérica de fraude» («acme config»)? En un
-    canal de fraude esa pareja ya es el hallazgo; en código abierto la escribe
-    cualquier proyecto que se llame igual que la marca."""
-    if item["tipo"] != "termino":
-        return False
-    palabras = item["valor"].lower().split()
-    marcas = _marca(propios)
-    resto = [w for w in palabras if w not in marcas]
-    return len(palabras) >= 2 and len(resto) < len(palabras) and all(_RE_FRAUDE.fullmatch(w) for w in resto)
-
-
-def _contexto_de_fraude(resto: str, estricta: bool, propias: set = frozenset()) -> bool:
-    """¿El texto (sin el término) habla de cuentas o de ataque? En una capa
-    legítima hace falta vocabulario inequívoco o dos palabras distintas."""
-    palabras = {re.sub(r"s$", "", m.group(0).lower()) for m in _RE_FRAUDE.finditer(resto)}
-    palabras -= {re.sub(r"s$", "", w) for w in propias}
-    if not estricta:
-        return bool(palabras)
-    return bool(_RE_FRAUDE_FUERTE.search(resto)) or len(palabras) >= 2
-
-
-def exigir_contexto(hits: List[Dict], items: List[Dict], propios: List[str]) -> List[Dict]:
-    """Las menciones de un nombre amplio sin credenciales ni vocabulario de fraude
-    se quedan en pista sin verificar: no son un hallazgo hasta que alguien las lea.
-    En las capas legítimas (código abierto) la regla también alcanza a los
-    términos «marca + palabra genérica» y pide más que una palabra suelta."""
-    amplios = {i["valor"].lower() for i in items if es_amplio(i, propios)}
-    compuestos = {i["valor"].lower() for i in items if es_compuesto(i, propios)}
-    for h in hits:
-        t = h["termino"].lower()
-        estricta = h["capa"] in CAPAS_LEGITIMAS
-        if h["capa"] in ("infostealers", "leaksites") or not h.get("verificado"):
-            continue
-        if t not in amplios and not (estricta and t in compuestos):
-            continue
-        resto = re.sub(re.escape(h["termino"]), " ", h.get("extracto", ""), flags=re.IGNORECASE)
-        propias = set(t.split()) if t in compuestos else set()
-        if h.get("incluye_contrasena") or _contexto_de_fraude(resto, estricta, propias):
-            continue
-        h["verificado"] = False
-        h["nota"] = "; ".join(x for x in (h.get("nota", ""), "mención del nombre sin contexto de cuentas ni de ataque") if x)
-    return hits
-
-
-CLASES = ("propia", "pista", "mencion", "actor")
-
-
-def clase_de(h: Dict, propios: List[str] = None, contexto: Dict[str, List[str]] = None) -> str:
-    """De qué habla una coincidencia, para no mezclar lo que hay que leer con el ruido:
-
-        propia    verificada y sobre nosotros
-        pista     sin verificar, pero con motivo para abrirla
-        mencion   el nombre sale sin nada que lo relacione con nosotros ni con un ataque
-        actor     sobre los atacantes (sus IP y huellas citadas en listas públicas)
-    """
-    if h.get("tipo") in ("ip", "ja3"):
-        return "actor"
-    if h.get("verificado"):
-        return "propia"
-    if h.get("incluye_contrasena"):
-        return "pista"
-    if h.get("capa") == "intelx":
-        # La web pública nombra a cualquiera; un fichero filtrado o una web .onion, no.
-        return "mencion" if h.get("fuente") == "intelx:web" else "pista"
-    if "sin contexto" not in h.get("nota", ""):
-        return "pista"
-    termino, texto = h.get("termino", "").lower(), h.get("extracto", "")
-    exigidas = (contexto or {}).get(termino)
-    if exigidas:
-        return "pista" if any(aparece(texto, w) for w in exigidas) else "mencion"
-    # Sin lista de contexto propia: basta con que salga también uno de nuestros dominios.
-    # En código abierto no, porque los dominios de cualquiera salen en listas y ejemplos.
-    otros = [p for p in propios or [] if "." in p and p.lower() != termino]
-    return "pista" if h.get("capa") != "github" and any(aparece(texto, p) for p in otros) else "mencion"
-
-
-def aplicar_contexto(hits: List[Dict], contexto: Dict[str, List[str]]) -> List[Dict]:
-    """`contexto_obligatorio` de la lista: sin una de esas palabras al lado, la
-    coincidencia no se da por buena (salvo que lleve contraseñas)."""
-    for h in hits:
-        palabras = (contexto or {}).get(h.get("termino", "").lower())
-        if (not palabras or h.get("incluye_contrasena") or h.get("capa") == "infostealers"
-                or any(aparece(h.get("extracto", ""), w) for w in palabras)):
-            continue
-        h["verificado"] = False
-        if "sin contexto" not in h.get("nota", ""):
-            h["nota"] = "; ".join(x for x in (h.get("nota", ""), "sin contexto: falta una de las palabras exigidas en la lista") if x)
-    return hits
-
-
-def _regla_que_casa(h: Dict, reglas: List[Dict]) -> Optional[Dict]:
-    for r in reglas or []:
-        if r.get("termino") and r["termino"] != h.get("termino", "").lower():
-            continue
-        por, v = r["por"], r["valor"]
-        url = str(h.get("url") or "").lower()
-        if por == "id" and h.get("id") == v or por == "url" and url.rstrip("/") == v.rstrip("/"):
-            return r
-        # Una regla ancha no puede callar una filtración: solo «id» o la URL exacta.
-        if h.get("incluye_contrasena") or h.get("capa") in ("infostealers", "leaksites"):
-            continue
-        if por == "url" and url.startswith(v if v.endswith("/") else v + "/"):
-            return r
-        if por == "canal" and (h.get("fuente", "").lower() == f"telegram/{v}" or re.match(r"https?://t\.me/(s/)?" + re.escape(v) + r"(/|$)", url)):
-            return r
-        if por == "patron" and aparece(h.get("extracto", ""), v):
-            return r
-    return None
-
-
-def separar_revisadas(hits: List[Dict], reglas: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
-    """(las que siguen contando, las que alguien ya revisó y descartó)."""
-    quedan, revisadas = [], []
-    for h in hits:
-        r = _regla_que_casa(h, reglas)
-        if r is None:
-            quedan.append(h)
-        else:
-            revisadas.append({**h, "descartada_por": {k: r.get(k, "") for k in ("por", "valor", "motivo", "fecha")}})
-    return quedan, revisadas
-
-
-def _dedup(hits: List[Dict]) -> List[Dict]:
-    vistos, out = set(), []
-    for h in hits:
-        if h["id"] in vistos:
-            continue
-        vistos.add(h["id"])
-        out.append(h)
-    return out
 
 
 # ============================================================
@@ -2297,283 +1679,3 @@ def _volcar(resultado: Dict, output_dir: str, run_ts: Optional[str], grabar: boo
     return resultado
 
 
-# ============================================================
-# Salida en texto
-# ============================================================
-def sin_resultado(resultado: Dict) -> List[Dict]:
-    """Por fuente: qué se buscó sin encontrar nada, qué solo se miró en los mensajes
-    recientes (falta su historial) y qué no se llegó a buscar."""
-    con = {}
-    for h in resultado.get("coincidencias") or []:
-        con.setdefault(h["capa"], set()).add(h["termino"].lower())
-    out = []
-    for c in resultado.get("cobertura") or []:
-        hallados = con.get(c.get("clave", ""), set())
-        recientes = {t.lower() for t in c.get("terminos_recientes") or []}
-        pendientes = c.get("terminos_pendientes") or []
-        out.append({"fuente": c["fuente"], "estado": c["estado"], "motivo": c.get("motivo", ""),
-                    "detalle": c.get("detalle", ""),
-                    "sin_resultado": [t for t in c.get("terminos_buscados") or [] if t.lower() not in hallados],
-                    "con_resultado": [t for t in c.get("terminos_buscados") or [] if t.lower() in hallados],
-                    "sin_buscar": [t for t in pendientes if t.lower() not in recientes],
-                    "solo_recientes": [t for t in pendientes if t.lower() in recientes],
-                    "no_aplica": c.get("terminos_no_aplicables") or []})
-    return out
-
-
-def por_clase(hits: List[Dict]) -> Dict[str, List[Dict]]:
-    """Coincidencias agrupadas por clase (ver `clase_de`), lo nuevo primero. Vale
-    también para resultados guardados antes de que existiera la clase."""
-    out: Dict[str, List[Dict]] = {c: [] for c in CLASES}
-    for h in hits or []:
-        out[h.get("clase") if h.get("clase") in out else clase_de(h)].append(h)
-    for filas in out.values():
-        filas.sort(key=lambda h: not h.get("nueva"))
-    return out
-
-
-def agrupar(hits: List[Dict]) -> List[Dict]:
-    """Una fila por término y fuente, con cuántas hay y un ejemplo que abrir."""
-    grupos: Dict[Tuple[str, str], Dict] = {}
-    for h in hits:
-        g = grupos.setdefault((h["termino"].lower(), h["fuente"]),
-                              {"termino": h["termino"], "fuente": h["fuente"], "veces": 0, "nuevas": 0, "ejemplo": donde(h)})
-        g["veces"] += 1
-        g["nuevas"] += bool(h.get("nueva"))
-    return sorted(grupos.values(), key=lambda g: (-g["nuevas"], -g["veces"]))
-
-
-def texto_denuncias(ficha: Dict) -> str:
-    """Denuncias de una IP. Sin respuesta de AbuseIPDB no se escribe «0», que se
-    leería como «IP limpia»."""
-    r = ficha.get("resumen") or {}
-    if not ficha.get("abuseipdb"):
-        return "sin comprobar"
-    fecha = (ficha.get("conservado") or {}).get("abuseipdb")
-    return f"{r.get('denuncias', 0)} ({r.get('nota', 0)} %)" + (f", dato del {fecha}" if fecha else "")
-
-
-def frase_sin_coincidencias(resultado: Dict) -> str:
-    """«Nada encontrado» solo se afirma de lo que de verdad se ha mirado."""
-    flojas = [c["fuente"] for c in resultado.get("cobertura") or []
-              if c.get("estado") in ("parcial", "error") or c.get("terminos_pendientes")]
-    if flojas:
-        return ("Ninguna coincidencia en lo que se ha podido consultar, pero la búsqueda está incompleta en: "
-                + ", ".join(flojas) + ".")
-    return "✅ Ninguna coincidencia en las fuentes consultadas (ver al final qué se buscó y dónde)."
-
-
-def _md(texto) -> str:
-    """Texto ajeno dentro de una tabla Markdown: sin romperla ni colar HTML o enlaces."""
-    t = re.sub(r"\s+", " ", str(texto or ""))
-    return t.replace("\\", "\\\\").replace("|", "\\|").replace("<", "&lt;").replace("[", "\\[").replace("`", "'")
-
-
-def a_markdown(resultado: Dict, titulo: str = "Vigilancia e incidentes", breve: bool = False) -> str:
-    """Sección en Markdown: coincidencias, IP de actores, huellas y cobertura.
-    `breve`: solo lo que habla de nosotros, para no repetir la sección entera en el
-    informe de cada dominio."""
-    if not isinstance(resultado, dict) or resultado.get("status") != "ok":
-        return ""
-    hits = resultado.get("coincidencias") or []
-    clases = por_clase(hits)
-    out = [f"## {titulo}", ""]
-    if resultado.get("nombre"):
-        out += [f"Lista: **{_md(resultado['nombre'])}** · {len(resultado.get('elementos') or [])} elemento(s) vigilados · "
-                f"{resultado.get('fecha', '')}", ""]
-    if (resultado.get("registro") or {}).get("estado") == "error":
-        out += [f"⚠️ No se pudo guardar en la memoria ({_md(resultado['registro'].get('motivo'))}): hoy no se sabe qué es nuevo.", ""]
-    if not hits:
-        out += [frase_sin_coincidencias(resultado), ""]
-
-    def _tabla(filas):
-        t = ["| Término | Grado | Fuente | Fecha | Incluye contraseña | Dónde | Extracto |", "|---|---|---|---|---|---|---|"]
-        for h in filas:
-            nota = f" _({_md(h['nota'])})_" if h.get("nota") else ""
-            t.append(f"| `{_md(h['termino'])}`{' **NUEVA**' if h.get('nueva') else ''} | {h.get('grado', '')} | {_md(h['fuente'])} | "
-                     f"{_md(h.get('fecha')) or 's/f'} | {'sí' if h.get('incluye_contrasena') else 'no'} | {_md(donde(h))} | "
-                     f"{_md(h.get('extracto', '')[:220])}{nota} |")
-        return t
-
-    def _grupos(filas):
-        t = ["| Término | Fuente | Veces | Nuevas | Ejemplo |", "|---|---|---|---|---|"]
-        return t + [f"| `{_md(g['termino'])}` | {_md(g['fuente'])} | {g['veces']} | {g['nuevas'] or '—'} | {_md(g['ejemplo'])} |"
-                    for g in agrupar(filas)]
-    if clases["propia"]:
-        out += [f"### Sobre nosotros: coincidencias verificadas ({len(clases['propia'])})", ""] + _tabla(clases["propia"]) + [""]
-    if clases["pista"]:
-        out += [f"### Sobre nosotros: pistas sin verificar ({len(clases['pista'])})", "",
-                "La fuente repite la consulta, no deja leer el contenido o falta contexto: no se dan por buenas hasta "
-                "revisarlas a mano.", ""]
-        out += _tabla(clases["pista"]) + [""]
-    if clases["mencion"]:
-        out += [f"### Menciones sueltas del nombre ({len(clases['mencion'])})", "",
-                "El nombre aparece sin nada que lo relacione con la empresa ni con un ataque. Agrupadas; el detalle está en el JSON.", ""]
-        out += _grupos(clases["mencion"]) + [""]
-    if clases["actor"]:
-        out += [f"### Sobre los atacantes: dónde se citan sus IP y huellas ({len(clases['actor'])})", "",
-                "Listas y repositorios públicos que nombran las IP y huellas vigiladas. Describen al atacante, no una fuga nuestra.", ""]
-        out += _grupos(clases["actor"]) + [""]
-    if resultado.get("revisadas"):
-        out += [f"{len(resultado['revisadas'])} coincidencia(s) más ya estaban revisadas y descartadas en la lista de vigilancia.", ""]
-    if breve:
-        flojas = [c["fuente"] for c in resultado.get("cobertura") or [] if c.get("estado") in ("parcial", "error")]
-        if hits and flojas:
-            out += [f"Búsqueda incompleta en: {', '.join(flojas)}.", ""]
-        return "\n".join(out)
-    fichas = (resultado.get("ips") or {}).get("fichas") or {}
-    if fichas:
-        out += [f"### IP de los actores ({len(fichas)})", "",
-                "| IP | País | Operador | Tipo de red | Denuncias (nota) | Puertos vistos | Campañas que la citan |",
-                "|---|---|---|---|---|---|---|"]
-        for ip, f in fichas.items():
-            r = f.get("resumen") or {}
-            out.append(f"| {ip} | {_md(r.get('pais', ''))} {_md(r.get('ciudad', ''))} | {_md(r.get('operador', ''))} {_md(r.get('asn', ''))} | "
-                       f"{_md(r.get('tipo', ''))} | {texto_denuncias(f)} | "
-                       f"{', '.join(map(str, r.get('puertos') or [])) or '—'} | "
-                       f"{_md('; '.join(r.get('campanas') or [])) or '—'} |")
-        out.append("")
-        for g in (resultado.get("ips") or {}).get("redes_comunes") or []:
-            out.append(f"- Misma red: {_md(g['red'])} → {', '.join(g['ips'])}")
-        if not estado.comprobado(resultado["ips"]) and resultado["ips"].get("consulta"):
-            out.append(f"- Datos de las IP {_md(estado.texto(resultado['ips']))}.")
-        out.append("")
-    ja3 = resultado.get("ja3") or {}
-    if ja3.get("comprobadas"):
-        out += ["### Huellas JA3", ""] + [f"- `{h}`: {_md(texto_ja3(ja3, h))}" for h in ja3["comprobadas"]] + [""]
-    if resultado.get("identidades"):
-        from . import identidad
-        out += [identidad.a_markdown(resultado["identidades"]), ""]
-    piv = resultado.get("pivot") or {}
-    if piv:
-        out += ["### Segunda vuelta (pivot)", "",
-                f"Semillas: {', '.join(f'`{s}`' for s in piv.get('semillas') or []) or 'ninguna (no salió nada con lo que pivotar)'}", ""]
-        if piv.get("coincidencias"):
-            out += _tabla(piv["coincidencias"]) + [""]
-    out += ["### Qué se ha buscado y dónde", "",
-            "| Fuente | Estado | Buscado sin resultado | Con resultado | Sin buscar | No se puede buscar ahí | Detalle |",
-            "|---|---|---|---|---|---|---|"]
-    for c in sin_resultado(resultado):
-        fmt = lambda xs: ", ".join(f"`{_md(x)}`" for x in xs) or "—"  # noqa: E731
-        out.append(f"| {c['fuente']} | {c['estado']}{' — ' + _md(c['motivo']) if c['motivo'] else ''} | "
-                   f"{fmt(c['sin_resultado'])} | {fmt(c['con_resultado'])} | {fmt(c['sin_buscar'])}"
-                   f"{' Solo en mensajes recientes: ' + fmt(c['solo_recientes']) if c['solo_recientes'] else ''} | {fmt(c['no_aplica'])} | "
-                   f"{_md(c['detalle'])} |")
-    out.append("")
-    return "\n".join(out)
-
-
-def a_html(resultado: Dict, titulo: str = "🎯 Vigilancia e incidentes", breve: bool = False) -> str:
-    """La misma sección para el informe HTML (usa las clases CSS del informe).
-    `breve`: solo lo que habla de nosotros (para el informe de cada dominio)."""
-    from html import escape as e
-    if not isinstance(resultado, dict) or resultado.get("status") != "ok":
-        return ""
-    hits = resultado.get("coincidencias") or []
-    clases = por_clase(hits)
-    clase = {"A": "crit", "B": "high", "C": "med", "D": "unk"}
-    nueva = " <span class='badge low'>NUEVA</span>"
-
-    def _tabla(filas: List[Dict]) -> str:
-        cuerpo = ""
-        for h in filas:
-            sitio = donde(h)
-            sitio = (f"<a href='{e(sitio)}' rel='noreferrer noopener'>{e(sitio[:70])}</a>"
-                     if sitio.startswith("https://") and not h.get("incluye_contrasena") else f"<code>{e(sitio[:90])}</code>")
-            cuerpo += (f"<tr><td><code>{e(h['termino'])}</code><br><span class='muted'>{e(h['tipo'])}</span></td>"
-                       f"<td><span class='badge {clase.get(h.get('grado'), 'unk')}'>{e(h.get('grado', '?'))}</span>"
-                       f"{nueva if h.get('nueva') else ''}</td>"
-                       f"<td>{e(h['fuente'])}</td><td>{e(h.get('fecha') or 's/f')}"
-                       f"{'<br><span class=muted>vista desde ' + e(str(h.get('primera_vez'))[:10]) + '</span>' if h.get('primera_vez') else ''}</td>"
-                       f"<td>{'<b>sí</b>' if h.get('incluye_contrasena') else 'no'}</td><td>{sitio}</td>"
-                       f"<td>{e(h.get('extracto', '')[:260])}"
-                       f"{'<br><span class=muted>' + e(h['nota']) + '</span>' if h.get('nota') else ''}</td></tr>")
-        return ("<div class='tablewrap'><table><thead><tr><th>Término</th><th>Grado</th><th>Fuente</th><th>Fecha</th>"
-                "<th>Incluye contraseña</th><th>Dónde</th><th>Extracto</th></tr></thead><tbody>" + cuerpo + "</tbody></table></div>")
-
-    out = [f"<section id='vigilancia'><h2>{e(titulo)}</h2>",
-           "<div class='help'>Búsqueda de la <b>lista de vigilancia</b> (términos, correos, usuarios, IP, huellas y dominios "
-           "que interesan ahora) en buscadores .onion, foros, pastes, GitHub, IntelX, urlscan, leak sites y Telegram. Una "
-           "coincidencia solo cuenta si el término aparece como palabra completa en el texto recuperado; las contraseñas "
-           "nunca se guardan y, cuando las hay, no se enseña la dirección del volcado.</div>",
-           f"<p class='muted'>{e(resultado.get('nombre') or 'Lista de vigilancia')} · "
-           f"{len(resultado.get('elementos') or [])} elemento(s) · {e(str(resultado.get('fecha', '')))} · "
-           f"{len(clases['propia'])} coincidencia(s) verificadas sobre nosotros, {len(clases['pista'])} pista(s) sin verificar, "
-           f"{len(clases['mencion'])} mención(es) suelta(s) y {len(clases['actor'])} cita(s) de los atacantes</p>"]
-    if (resultado.get("registro") or {}).get("estado") == "error":
-        out.append(f"<p>⚠️ No se pudo guardar en la memoria ({e(str(resultado['registro'].get('motivo')))}): hoy no se sabe qué es nuevo.</p>")
-    if not hits:
-        out.append(f"<p>{e(frase_sin_coincidencias(resultado))}</p>")
-    if clases["propia"]:
-        out.append(f"<h3>Sobre nosotros: coincidencias verificadas ({len(clases['propia'])})</h3>" + _tabla(clases["propia"]))
-    if clases["pista"]:
-        out.append(f"<h3>Sobre nosotros: pistas sin verificar ({len(clases['pista'])})</h3><p class='muted'>La fuente repite la "
-                   "consulta, no deja leer el contenido o falta contexto: no se dan por buenas hasta revisarlas a mano.</p>"
-                   + _tabla(clases["pista"]))
-    if clases["mencion"]:
-        out.append(f"<details><summary><b>Menciones sueltas del nombre ({len(clases['mencion'])})</b>: sin nada que las relacione "
-                   "con la empresa ni con un ataque</summary>" + _tabla(clases["mencion"]) + "</details>")
-    if clases["actor"]:
-        out.append(f"<details><summary><b>Sobre los atacantes: dónde se citan sus IP y huellas ({len(clases['actor'])})</b>. "
-                   "Describen al atacante, no una fuga nuestra</summary>" + _tabla(clases["actor"]) + "</details>")
-    if resultado.get("revisadas"):
-        filas = "".join(f"<li><code>{e(h['termino'])}</code> · {e(h['fuente'])} · {e(donde(h)[:90])}: "
-                        f"{e((h.get('descartada_por') or {}).get('motivo') or 'sin motivo anotado')} "
-                        f"{e((h.get('descartada_por') or {}).get('fecha') or '')}</li>" for h in resultado["revisadas"])
-        out.append(f"<details><summary>Ya revisadas y descartadas en la lista ({len(resultado['revisadas'])})</summary><ul>{filas}</ul></details>")
-    if breve:
-        flojas = [c["fuente"] for c in resultado.get("cobertura") or [] if c.get("estado") in ("parcial", "error")]
-        if hits and flojas:
-            out.append(f"<p class='muted'>Búsqueda incompleta en: {e(', '.join(flojas))}.</p>")
-        return "\n".join(out + ["</section>"])
-    fichas = (resultado.get("ips") or {}).get("fichas") or {}
-    if fichas:
-        filas = ""
-        for ip, f in fichas.items():
-            r = f.get("resumen") or {}
-            filas += (f"<tr><td><code>{e(ip)}</code></td><td>{e(str(r.get('pais', '')))} {e(str(r.get('ciudad', '')))}</td>"
-                      f"<td>{e(str(r.get('operador', '')))}<br><span class='muted'>{e(str(r.get('asn', '')))}</span></td>"
-                      f"<td>{e(str(r.get('tipo', '')))}</td><td>{e(texto_denuncias(f))}"
-                      f"{'<br><span class=muted>última ' + e(str(r.get('ultima_denuncia'))[:10]) + '</span>' if r.get('ultima_denuncia') else ''}</td>"
-                      f"<td>{e(', '.join(map(str, r.get('puertos') or [])) or '—')}"
-                      f"{'<br><span class=muted>' + e(', '.join(r.get('nombres') or [])[:120]) + '</span>' if r.get('nombres') else ''}</td>"
-                      f"<td>{e('; '.join(r.get('campanas') or [])[:400] or '—')}</td>"
-                      f"<td>{r.get('equipos_infectados', 0) or '—'}</td></tr>")
-        out.append(f"<h3>IP de los actores ({len(fichas)})</h3><div class='tablewrap'><table><thead><tr><th>IP</th><th>País</th>"
-                   "<th>Operador</th><th>Tipo de red</th><th>Denuncias (nota)</th><th>Puertos y nombres vistos</th>"
-                   "<th>Campañas que la citan</th><th>Equipos infectados tras esa IP</th></tr></thead><tbody>" + filas
-                   + "</tbody></table></div>")
-        redes = (resultado.get("ips") or {}).get("redes_comunes") or []
-        if redes:
-            out.append("<ul>" + "".join(f"<li>Misma red — {e(g['red'])}: <code>{e(', '.join(g['ips']))}</code></li>"
-                                        for g in redes) + "</ul>")
-        if resultado["ips"].get("consulta") and not estado.comprobado(resultado["ips"]):
-            out.append(f"<p class='muted'>Datos de las IP {e(estado.texto(resultado['ips']))}.</p>")
-    ja3 = resultado.get("ja3") or {}
-    if ja3.get("comprobadas"):
-        items = ""
-        for h in ja3["comprobadas"]:
-            items += f"<li><code>{e(h)}</code>: {e(texto_ja3(ja3, h))}</li>"
-        out.append("<h3>Huellas JA3</h3><ul>" + items + "</ul>")
-    if resultado.get("identidades"):
-        from . import identidad
-        out.append(identidad.a_html(resultado["identidades"]))
-    piv = resultado.get("pivot") or {}
-    if piv:
-        out.append("<h3>Segunda vuelta (pivot)</h3><p class='muted'>Semillas: "
-                   + (e(", ".join(piv.get("semillas") or [])) or "ninguna: no salió nada con lo que pivotar") + "</p>"
-                   + (_tabla(piv["coincidencias"]) if piv.get("coincidencias") else ""))
-    filas = ""
-    fmt = lambda xs: e(", ".join(xs)) or "—"  # noqa: E731
-    for c in sin_resultado(resultado):
-        filas += (f"<tr><td><b>{e(c['fuente'])}</b></td><td>{e(c['estado'])}"
-                  f"{'<br><span class=muted>' + e(c['motivo']) + '</span>' if c['motivo'] else ''}</td>"
-                  f"<td>{fmt(c['sin_resultado'])}</td><td>{fmt(c['con_resultado'])}</td><td>{fmt(c['sin_buscar'])}"
-                  f"{'<br><span class=muted>Solo en mensajes recientes:</span> ' + fmt(c['solo_recientes']) if c['solo_recientes'] else ''}</td>"
-                  f"<td>{fmt(c['no_aplica'])}</td>"
-                  f"<td class='muted'>{e(c['detalle'][:600])}</td></tr>")
-    out.append("<details><summary><b>Qué se ha buscado y dónde</b> (incluido lo que no dio resultado)</summary>"
-               "<div class='tablewrap'><table><thead><tr><th>Fuente</th><th>Estado</th><th>Buscado sin resultado</th>"
-               "<th>Con resultado</th><th>Sin buscar</th><th>No se puede buscar ahí</th><th>Detalle</th></tr></thead><tbody>" + filas
-               + "</tbody></table></div></details></section>")
-    return "\n".join(out)

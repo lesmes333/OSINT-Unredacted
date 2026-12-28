@@ -1133,6 +1133,7 @@ def _nivel_de_fuentes(ds: Dict) -> str:
     """Nivel de la capa 6: la misma regla que `run_full_darkweb_scan`, para volver a
     calcularlo cuando el dato de Hudson Rock llega después."""
     from .darkweb_sources import pulsedive_con_riesgo
+    from .pastes import con_credenciales
 
     def _n(clave: str) -> int:
         return len(ds.get(clave) or [])
@@ -1144,7 +1145,7 @@ def _nivel_de_fuentes(ds: Dict) -> str:
         return "CRITICAL"
     if _n("ransomlook_hits") or _n("forum_hits") or _n("tor_search_hits") or (info.get("users") or previo.get("users") or 0) > 0:
         return "HIGH"
-    if (_n("paste_hits") or _n("intelx_hits") or pulsedive_con_riesgo(ds.get("pulsedive"))
+    if (con_credenciales(ds.get("paste_hits")) or _n("intelx_hits") or pulsedive_con_riesgo(ds.get("pulsedive"))
             or any("." in str(h.get("variante") or "") for h in ds.get("telegram_hits") or [])):
         return "MEDIUM"
     return "LOW"

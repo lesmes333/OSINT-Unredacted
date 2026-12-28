@@ -19,7 +19,6 @@ indexado. No se interactúa con sistemas objetivo ni formularios de login.
 import json
 import os
 import re
-import secrets
 import threading
 import time
 import zlib
@@ -29,17 +28,24 @@ from urllib.parse import quote_plus, unquote_plus, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
-from . import estado
+from . import estado, pastes
+from .pastes import buscar_dominio as search_paste_sites
 from .utils import escribir_atomico, get_logger, ocultar_secretos, run_parallel, run_named_parallel
 from .tor_utils import (
     tor_session as _tu_tor_session,
-    clearnet_session as _tu_clearnet_session,
     leer_con_tope,
     motivo_de_red,
     onion_valida,
     request_with_retry,
 )
-from .ioc_extractor import extract_iocs, ocultar_credenciales, recortar_tapado
+from .menciones import (  # noqa: F401 (también se usan desde aquí)
+    _RE_ONION, _RE_ONION_CORTADA, _buscar_variante, _domain_variants, _extract_hits, _solo_en_busqueda,
+    casar_victima, es_host_propio, extracto_seguro, marca_de, tipo_mencion,
+)
+from .telegram_web import (  # noqa: F401 (también se usan desde aquí)
+    DARKWEB_BUDGET_S, LEAKSITES_BUDGET_S, TOR_ENGINES_BUDGET_S, _parse_telegram_messages, _presupuesto,
+    _telegram_channels, search_telegram, search_telegram_leak_channels,
+)
 
 log = get_logger()
 
@@ -49,22 +55,6 @@ TOR_PROXIES = {
     "https": "socks5h://127.0.0.1:9050",
 }
 TOR_UA = "Mozilla/5.0 (Windows NT 10.0; rv:109.0) Gecko/20100101 Firefox/115.0"
-
-# ── Presupuestos de tiempo (segundos) ──────────────────────────────────────────
-# Son límites GLOBALES para los barridos en paralelo: al agotarse, se devuelven
-# las fuentes que ya respondieron y se abandonan las colgadas (p. ej. un .onion
-# caído), de modo que NINGUNA fuente lenta pueda bloquear toda la fase.
-# Ajustables sin tocar código mediante variables de entorno.
-# Los de cada fuente son menores que el global a propósito: si una fuente llega al
-# límite global se pierde ENTERA, también lo que ya había encontrado.
-DARKWEB_BUDGET_S    = float(os.getenv("DARKWEB_BUDGET_S", "240"))    # barrido global de fuentes
-TOR_ENGINES_BUDGET_S = float(os.getenv("TOR_ENGINES_BUDGET_S", "120"))  # solo motores .onion
-LEAKSITES_BUDGET_S  = float(os.getenv("LEAKSITES_BUDGET_S", "200"))  # portadas de leak sites
-
-
-def _presupuesto(segundos: float) -> float:
-    """Tiempo de una fuente, siempre por debajo del límite global del barrido."""
-    return max(10.0, min(segundos, DARKWEB_BUDGET_S - 15))
 
 
 # ── Lo que se consulta una sola vez por ejecución ─────────────────────────────
@@ -97,7 +87,7 @@ def olvidar_memoria() -> None:
     with _MEMO_CERROJO:
         _MEMO.clear()
     _TOKENS_MOTOR.clear()
-    _PASTE_BUSCA.clear()
+    pastes._BUSCA.clear()
     _LEAKSITES.olvidar()
 
 
@@ -171,38 +161,6 @@ RANSOMWARE_LIVE_PRO = "https://api-pro.ransomware.live"
 RANSOMLOOK      = "https://www.ransomlook.io"
 PULSEDIVE_API   = "https://pulsedive.com/api/info.php"
 
-# ── Canales Telegram públicos conocidos por publicar brechas/leaks ────────────
-# Acceso vía web: t.me/s/{channel} (solo lectura, sin login)
-TELEGRAM_LEAK_CHANNELS = [
-    "leakbase",         # Leakbase breach notifications
-    "combolistfree",    # Combolists free
-    "breachleaks",      # Breach & leaks channel
-    "databreachs",      # Data breaches
-    "exposeddatabases", # Exposed DB dumps
-    "hacknews_en",      # Hack news
-    "cybersecurity365", # Cybersecurity alerts
-    "DataLeakMonitoring",  # Monitorización de fugas
-    "leak_databases",      # Bases de datos filtradas
-    "combolist",           # Combolists
-    "cloudleak",           # Cloud leaks
-    "breached_db",         # DBs de brechas
-    "darkfeed_news",       # DarkFeed (ransomware/leaks)
-    "ransomwatch",         # Ransomware watch
-]
-
-# ── Paste sites clearnet con contenido de brechas ─────────────────────────────
-PASTE_SITES_CLEARNET = [
-    ("Ghostbin",      "https://ghostbin.co/search?q={q}"),
-    ("Pastes.io",     "https://pastes.io/search?q={q}"),
-    ("Rentry.co",     "https://rentry.co/search?q={q}"),
-    ("paste.ee",      "https://paste.ee/search/{q}"),
-    ("Justpaste.it",  "https://justpaste.it/find/{q}"),
-]
-
-# DeepPaste, Paste Onion y SecretPaste se quitaron: eran direcciones
-# v2 de 16 caracteres, que Tor dejó de resolver en 2021. Se conserva la lista vacía
-# para poder añadir sitios .onion vigentes sin tocar nada más.
-PASTE_SITES_ONION: List[Tuple[str, str]] = []
 
 # La lista CLEARNET_FORUMS se quitó: repetía foros que ya están en
 # darkweb_forums.FORUM_REGISTRY, y tres de los cuatro (Cracked, Nulled y XSS)
@@ -219,143 +177,6 @@ def _tor_session(timeout: int = 25) -> requests.Session:
     Se conserva el nombre por compatibilidad con el resto del módulo.
     """
     return _tu_tor_session(timeout=timeout, isolate=True, tor_only_ua=True)
-
-
-def marca_de(domain: str) -> str:
-    """Nombre propio de un dominio: «acme» en acme.com, app.acme.com o acme.co.uk."""
-    partes = [p for p in (domain or "").lower().strip().split(".") if p]
-    if len(partes) < 2:
-        return partes[0] if partes else ""
-    if len(partes) >= 3 and partes[-2] in ("com", "co", "org", "net", "gob", "gov", "edu", "ac"):
-        return partes[-3]
-    return partes[-2]
-
-
-def _domain_variants(domain: str) -> List[str]:
-    """Genera variantes de búsqueda para maximizar cobertura."""
-    base = marca_de(domain)
-    return list(dict.fromkeys([
-        domain,           # example.com
-        f"@{domain}",     # @example.com  (dumps de credenciales)
-        base,             # example       (menciones sin TLD)
-        f"@{base}",       # @example      (user handles)
-    ]))
-
-
-_RE_ES_DOMINIO = re.compile(r"@?(?:[a-z0-9-]+\.)+[a-z]{2,}", re.IGNORECASE)
-# «acme.com.br» es otro dominio; «acme.com.gz» es un volcado del nuestro.
-_RE_SIGUE_DOMINIO = re.compile(r"\.(?!(?:gz|xz|7z|db|md)\b)[a-z]{2}(?![A-Za-z0-9])", re.IGNORECASE)
-# «otra-acme.com» también es otro dominio, salvo que lo de delante sea «dump-», «30K-», «2026-»…
-_RE_PREFIJO_FUGA = re.compile(
-    r"(?:^|[^a-z0-9])(?:dump|leaks?|leaked|db|database|data|combo|combolist|fullz?|logs?|breach|pass|passwd|passwords?|"
-    r"stealer|sql|emails?|correos|credentials|credenciales|\d+[km]|(?:19|20)\d\d)-$", re.IGNORECASE)
-# «mail-acme.com» o «es-acme.com» sí pueden ser dominios de otro: solo cuentan como volcado
-# si detrás viene su extensión («es-acme.com.txt»). Un país en mayúsculas delante de un
-# dominio en minúsculas («combo ES-acme.com») es la forma de titular de esas listas.
-_RE_PREFIJO_DUDOSO = re.compile(r"(?:^|[^a-z0-9])(?:mail|users?|usuarios|[a-z]{2})-$", re.IGNORECASE)
-_RE_PAIS_DELANTE = re.compile(r"(?:^|[^A-Za-z0-9])[A-Z]{2}-$")
-_RE_EXTENSION_VOLCADO = re.compile(r"\.(?:txt|zip|sql|csv|rar|7z|gz|tar|xlsx?|json)(?![a-z0-9])", re.IGNORECASE)
-_RE_ES_CORREO = re.compile(r"[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}", re.IGNORECASE)
-# Lo que hay justo delante de un dominio cuando es un campo: principio de una URL o de una
-# cadena de conexión (con sus subdominios) o un separador de lista.
-_RE_CAMPO_DELANTE = re.compile(r"(?:^|//|[@:;|,])(?:[a-z0-9_-]+\.)*$", re.IGNORECASE)
-
-
-def _prefijo_de_volcado(texto: str, ini: int, fin: int) -> bool:
-    """¿El guion de «algo-acme.com» separa el nombre de un volcado y no el de otro dominio?"""
-    antes = texto[max(0, ini - 16):ini]
-    if _RE_PREFIJO_FUGA.search(antes) or (_RE_PAIS_DELANTE.search(antes) and texto[ini:fin].islower()):
-        return True
-    return bool(_RE_PREFIJO_DUDOSO.search(antes) and _RE_EXTENSION_VOLCADO.match(texto, fin))
-
-
-def _buscar_variante(texto: str, variante: str) -> int:
-    """Posición de la primera mención REAL de la variante en el texto, o -1.
-
-    Una coincidencia por subcadena no vale: «acme» puede casar dentro de una
-    imagen en base64 («…es1aAcmeTqdhwa…») y dar un CRÍTICO sin haber nada. Se exige que la variante sea una palabra completa
-    (sin letras ni dígitos pegados) y que no caiga dentro de un
-    bloque largo sin espacios (base64, hashes, JS minificado). Un correo entero, o un
-    dominio que es el host de una URL o un campo entre separadores, vale por larga que
-    sea la línea: así son los registros de infostealer («URL:usuario:contraseña»).
-    """
-    if not texto or not variante:
-        return -1
-    antes = "" if not variante[0].isalnum() else r"(?<![A-Za-z0-9])"   # «@dominio» va tras el usuario
-    patron = re.compile(antes + re.escape(variante) + r"(?![A-Za-z0-9])", re.IGNORECASE)
-    es_dominio = bool(_RE_ES_DOMINIO.fullmatch(variante))
-    es_correo = bool(_RE_ES_CORREO.fullmatch(variante))
-    for m in patron.finditer(texto):
-        ini, fin = m.start(), m.end()
-        if es_dominio:                     # el dominio de otro que contiene el nuestro
-            if _RE_SIGUE_DOMINIO.match(texto, fin):
-                continue
-            if texto[ini - 1:ini] == "-" and not _prefijo_de_volcado(texto, ini, fin):
-                continue
-        izq = re.search(r"[^\s<>\"']*$", texto[max(0, ini - 200):ini]).group(0)
-        der = re.match(r"[^\s<>\"']*", texto[fin:fin + 200]).group(0)
-        if len(izq) + len(der) > 80 and not es_correo and not (
-                es_dominio and (variante[0] == "@" or _RE_CAMPO_DELANTE.search(izq) or der[:1] in tuple(":;|,"))):
-            continue                       # incrustado en un bloque opaco
-        return ini
-    return -1
-
-
-def tipo_mencion(texto: str, domain: str) -> str:
-    """Cómo se nombra a la empresa en un texto: «dominio», «marca» o "".
-
-    Solo el dominio identifica a la empresa. La marca suelta puede ser otra que se
-    llame igual: vale para mirarlo, nunca para dar un CRÍTICO."""
-    if _buscar_variante(texto, domain) >= 0:
-        return "dominio"
-    marca = marca_de(domain)
-    return "marca" if len(marca) >= 3 and _buscar_variante(texto, marca) >= 0 else ""
-
-
-def casar_victima(web: str, titulo: str, descripcion: str, domain: str) -> str:
-    """Cómo nombra a la empresa una publicación de un grupo de ransomware:
-
-      · «dominio»  la víctima es la empresa: su web es el dominio, el título lo lleva, o
-                   el título es la marca y la descripción dice de qué dominio
-      · «mencion»  la víctima es otra y su descripción cita el dominio
-      · «marca»    solo coincide el nombre: puede ser otra que se llame igual
-    """
-    if es_host_propio(web, domain):
-        return "dominio"
-    tipo = tipo_mencion(titulo, domain)
-    if tipo == "dominio":
-        return tipo
-    if _buscar_variante(descripcion or "", domain) >= 0:
-        # Con la web de otro delante, la víctima es ese otro por mucho que se llame parecido.
-        return "mencion" if web or tipo != "marca" else "dominio"
-    return "marca" if "marca" in (tipo, tipo_mencion(web, domain)) else ""
-
-
-def es_host_propio(url_o_host: str, domain: str) -> bool:
-    """¿El host es el dominio o uno de sus subdominios? («hacme.com» no es «acme.com»)"""
-    u = str(url_o_host or "").strip().lower()
-    try:
-        host = urlsplit(u if "://" in u else "//" + u).hostname or ""
-    except ValueError:
-        return False
-    return host == domain.lower() or host.endswith("." + domain.lower())
-
-
-_RE_ONION = re.compile(r"[a-z2-7]{56}\.onion", re.IGNORECASE)
-# Excavator enseña la dirección recortada («abcdefgh........wxyz.onion») y enlaza por una
-# redirección propia cifrada: sin esto, ninguno de sus resultados se reconocía.
-_RE_ONION_CORTADA = re.compile(r"\b[a-z2-7]{6,50}(?:\.{3,}|…)[a-z2-7]{4,50}\.onion\b", re.IGNORECASE)
-
-
-def _solo_en_busqueda(href: str, variante: str) -> bool:
-    """True si la variante solo aparece en el href como término de búsqueda
-    (enlaces «buscar esto mismo en I2P/otro motor»): eco de la consulta, no mención."""
-    from urllib.parse import unquote_plus, urlsplit
-    partes = urlsplit(href)
-    vl = variante.lower()
-    en_ruta = vl in unquote_plus(partes.netloc + partes.path).lower()
-    en_query = vl in unquote_plus(partes.query + partes.fragment).lower()
-    return en_query and not en_ruta
 
 
 # ── Vocabulario de fuga multilingüe (EN / ES / RU) ────────────────────────────
@@ -465,58 +286,6 @@ def _aggressive_queries(domain: str, max_queries: int = 8) -> List[str]:
     for kw in ("leak", "dump", "database", "combolist", "breach"):
         queries.append(f'"{domain}" {kw}')
     return list(dict.fromkeys(queries))[:max_queries]
-
-
-_BLOQUES = ["div", "li", "article", "tr", "p", "span"]
-
-
-def extracto_seguro(texto: str, variante: str, antes: int = 100, ancho: int = 250) -> Tuple[str, bool]:
-    """(recorte alrededor de la mención, ¿lleva contraseña?), con las contraseñas tapadas.
-
-    Se tapa ANTES de recortar: al revés, el corte podía dejar «…me.com:clave» sin el
-    principio del correo y la contraseña salía entera."""
-    tapado, _ = ocultar_credenciales(re.sub(r"\s+", " ", texto or "").strip())
-    pos = _buscar_variante(tapado, variante)
-    if pos < 0:
-        pos = max(0, tapado.lower().find(variante.lower()))
-    ini = 0 if pos + len(variante) <= ancho else max(0, pos - antes)
-    return recortar_tapado(tapado, ini, ini + ancho)
-
-
-def _extract_hits(html: str, variants: List[str], fuente: str,
-                  url: str, via_tor: bool = False) -> List[Dict]:
-    """Busca variantes en HTML y extrae extractos de contexto.
-
-    De cada mención se guarda solo el bloque más interior que la contiene: antes
-    un único hilo salía hasta cinco veces, una por cada <div> que lo envolvía."""
-    hits = []
-    soup = BeautifulSoup(html, "html.parser")
-    for el in soup.find_all(["script", "style"]):
-        el.decompose()
-    for variant in variants:
-        if _buscar_variante(html, variant) < 0:
-            continue
-        casan = []
-        for el in soup.find_all(_BLOQUES):
-            text = el.get_text(" ")
-            if 20 < len(text.strip()) < 2000 and _buscar_variante(text, variant) >= 0:
-                casan.append((el, text))
-        ids = {id(el) for el, _ in casan}
-        for el, text in casan:
-            if any(id(h) in ids for h in el.find_all(_BLOQUES)):
-                continue
-            extracto, clave = extracto_seguro(text, variant)
-            hits.append({
-                "fuente":   fuente,
-                "variante": variant,
-                "url":      url,
-                "extracto": extracto,
-                "incluye_contrasena": clave,
-                "via_tor":  via_tor,
-            })
-            if len(hits) >= 5:
-                return hits
-    return hits
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1706,270 +1475,6 @@ def check_intelx_domain(domain: str, api_key: str, cache_dir: str = None) -> Lis
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# E) PASTE SITES Y FUENTES DE FILTRACIÓN
-# ═══════════════════════════════════════════════════════════════════════════════
-
-_PASTE_BUSCA: Dict[str, bool] = {}
-_PASTE_CONTROL = os.getenv("PASTE_CONTROL_TERM", "gmail.com")
-
-
-def paste_con_buscador(name: str, url_template: str) -> bool:
-    """¿El buscador de este sitio de pastes funciona de verdad?
-
-    Doble control, una vez por ejecución: una palabra que está en miles de
-    pastes tiene que dar resultados, y una inventada no puede dar ninguno.
-    Varios sitios devuelven la misma página para cualquier consulta, o repiten
-    lo buscado: sin este control «0 resultados» parecía «no hay nada» cuando
-    en realidad era «no se ha buscado».
-    """
-    if name in _PASTE_BUSCA:
-        return _PASTE_BUSCA[name]
-    from .vigilancia import es_eco
-    onion = ".onion" in url_template
-    ok = False
-    try:
-        sess = _tor_session(timeout=20) if onion else _tu_clearnet_session()
-        falso = secrets.token_hex(6) + ".example"
-        paginas = {}
-        for q in (_PASTE_CONTROL, falso):
-            r = request_with_retry(sess, url_template.format(q=quote_plus(q)), timeout=15, retries=1,
-                                   rotate_circuit_on_fail=onion, accept_status=(200,))
-            paginas[q] = None if r is None else [h for h in _extract_hits(r.text, [q], name, "", onion)
-                                                 if not es_eco(h.get("extracto", ""), q)]
-        ok = bool(paginas[_PASTE_CONTROL]) and paginas[falso] == []
-    except Exception as e:  # noqa: BLE001
-        log.debug("control de paste %s: %s", name, ocultar_secretos(e))
-    _PASTE_BUSCA[name] = ok
-    return ok
-
-
-def search_paste_sites(domain: str, use_tor: bool = False, info: Dict = None) -> List[Dict]:
-    """Busca el dominio en paste sites (clearnet + .onion si use_tor=True).
-    Deja en `info["consulta"]` en cuántos se ha podido buscar de verdad."""
-    hits = []
-    variants = _domain_variants(domain)
-
-    def _check(entry):
-        name, url_template = entry
-        is_onion = ".onion" in url_template
-        if not paste_con_buscador(name, url_template):
-            return None
-        contesto = False
-        for variant in variants[:2]:
-            url = url_template.format(q=quote_plus(variant))
-            sess = _tor_session(timeout=20) if is_onion else _tu_clearnet_session()
-            r = request_with_retry(sess, url, timeout=15, retries=1,
-                                   rotate_circuit_on_fail=is_onion,
-                                   accept_status=(200,))
-            if r is None:
-                continue
-            contesto = True
-            # Que el dominio esté en la página no es un paste: el buscador repite
-            # la consulta («Resultados para X»). Solo cuenta un resultado con
-            # texto propio alrededor del dominio.
-            from .vigilancia import es_eco
-            reales = [h for h in _extract_hits(r.text, [variant], name, url, is_onion)
-                      if not es_eco(h.get("extracto", ""), variant)]
-            if reales:
-                return reales[:3]
-        return [] if contesto else None
-
-    sources = PASTE_SITES_CLEARNET + (PASTE_SITES_ONION if use_tor else [])
-    bien = 0
-    for _, result in run_parallel(_check, sources, max_workers=5,
-                                  label="paste_sites", timeout=_presupuesto(120)):
-        if isinstance(result, list):
-            bien += 1
-            hits.extend(result)
-    if info is not None:
-        info["consulta"] = estado.por_cobertura(
-            bien, len(sources), "" if bien == len(sources) else
-            f"{len(sources) - bien} de {len(sources)} sitios no responden o su buscador no funciona")
-    return hits
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# F) CANALES TELEGRAM PÚBLICOS DE LEAKS/BRECHAS
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def _telegram_channels() -> List[str]:
-    """
-    Lista de canales a vigilar: los conocidos + los definidos por el operador en
-    la variable de entorno TELEGRAM_CHANNELS (separados por comas/espacios).
-    Acepta '@canal', 'canal' o 't.me/canal'.
-    """
-    extra_raw = os.getenv("TELEGRAM_CHANNELS", "")
-    extra = []
-    for tok in re.split(r"[,;\s]+", extra_raw):
-        tok = tok.strip()
-        tok = re.sub(r"^(https?://)?t\.me/(s/)?", "", tok)  # t.me/s/x, https://t.me/x → x
-        tok = tok.lstrip("@").strip("/")
-        if tok:
-            extra.append(tok)
-    return list(dict.fromkeys(TELEGRAM_LEAK_CHANNELS + extra))
-
-
-def _parse_telegram_messages(html: str, channel: str) -> List[Dict]:
-    """
-    Extrae los mensajes individuales de la vista web de un canal (t.me/s/{channel}).
-
-    Cada mensaje en esa vista es un <div class="tgme_widget_message"> con su texto
-    en <div class="tgme_widget_message_text">, su permalink en el enlace de fecha
-    y la fecha en <time datetime=...>. Devuelve [{text, link, fecha}].
-    """
-    soup = BeautifulSoup(html, "html.parser")
-    mensajes: List[Dict] = []
-    for wrap in soup.select("div.tgme_widget_message"):
-        text_el = wrap.select_one("div.tgme_widget_message_text")
-        if not text_el:
-            continue
-        text = text_el.get_text(" ", strip=True)
-        if not text:
-            continue
-        date_el = wrap.select_one("a.tgme_widget_message_date")
-        link = date_el.get("href", "") if date_el else f"https://t.me/s/{channel}"
-        time_el = wrap.select_one("time[datetime]")
-        fecha = (time_el.get("datetime", "")[:10] if time_el else "")
-        mensajes.append({"text": text, "link": link, "fecha": fecha})
-    return mensajes
-
-
-def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = 6,
-                                  use_browser: bool = False, info: Dict = None) -> List[Dict]:
-    """
-    Busca menciones del dominio en canales públicos de Telegram de leaks/brechas
-    y extrae los IOCs de CADA mensaje coincidente.
-
-    Para cada canal usa el buscador nativo de la vista web (t.me/s/{channel}?q=)
-    con varios términos (dominio y dominio+keyword), parsea los mensajes que
-    realmente mencionan el dominio, los deduplica por permalink y les aplica el
-    extractor de IOCs. Acceso 100% público, sin autenticación.
-
-    Los canales se toman de TELEGRAM_LEAK_CHANNELS + la variable de entorno
-    TELEGRAM_CHANNELS (ver _telegram_channels). En `info["consulta"]` queda en
-    cuántos canales se ha podido leer: un canal borrado o sin vista pública
-    responde 200 con una ficha vacía, y eso no es «sin menciones».
-    """
-    hits = []
-    leidos: set = set()
-    variants = _domain_variants(domain)
-    channels = _telegram_channels()
-
-    def _check_channel(channel):
-        channel_hits: List[Dict] = []
-        seen_links: set = set()
-        sess = _tu_clearnet_session()
-        # Histórico del canal con el buscador nativo (?q=), no solo lo reciente.
-        search_terms = [domain, f"{domain} leak", f"{domain} dump"]
-        for term in search_terms:
-            if len(channel_hits) >= max_msgs_per_channel:
-                break
-            url = f"https://t.me/s/{channel}?q={quote_plus(term)}"
-            r = request_with_retry(sess, url, timeout=15, retries=1,
-                                   rotate_circuit_on_fail=False,
-                                   accept_status=(200,))
-            html_text = r.text if r is not None else None
-            parsed = _parse_telegram_messages(html_text, channel) if html_text else []
-            if parsed or "tgme_channel_history" in (html_text or ""):
-                leidos.add(channel)
-            # Respaldo con Firefox: si requests falló o la vista web no devolvió
-            # mensajes (a veces Telegram los carga por JS), renderizamos con el
-            # navegador. Solo si --browser está activo (clearnet, sin Tor).
-            if use_browser and not parsed:
-                from .browser_fetch import get_fetcher
-                rendered = get_fetcher(use_tor=False).fetch(url)
-                if rendered:
-                    parsed = _parse_telegram_messages(rendered, channel)
-                    if parsed:
-                        leidos.add(channel)
-            if channel not in leidos and term == search_terms[0]:
-                break                # no hay canal que leer: los otros términos darían igual
-            for msg in parsed:
-                matched = next((v for v in variants[:3] if _buscar_variante(msg["text"], v) >= 0), None)
-                if not matched:
-                    continue
-                if msg["link"] in seen_links:
-                    continue
-                seen_links.add(msg["link"])
-                # Las contraseñas se tapan ANTES de recortar (un corte a mitad las dejaba a
-                # la vista) y las credenciales sueltas no se guardan: el informe se reparte.
-                extracto = re.sub(r"\s+", " ", ocultar_credenciales(msg["text"])[0]).strip()[:400]
-                iocs = {k: sorted(v) for k, v in extract_iocs(msg["text"], domain).items()
-                        if v and k != "credenciales"}
-                channel_hits.append({
-                    "fuente":   f"telegram/{channel}",
-                    "canal":    channel,
-                    "variante": matched,
-                    "query":    term,
-                    "url":      msg["link"],
-                    "fecha":    msg["fecha"],
-                    "extracto": extracto,
-                    "iocs":     iocs,
-                    "via_tor":  False,
-                })
-                if len(channel_hits) >= max_msgs_per_channel:
-                    break
-        return channel_hits
-
-    for _, result in run_parallel(_check_channel, channels,
-                                   max_workers=6, label="telegram", timeout=_presupuesto(DARKWEB_BUDGET_S)):
-        if isinstance(result, list):
-            hits.extend(result)
-    if info is not None:
-        info["consulta"] = estado.por_cobertura(
-            len(leidos), len(channels), "" if len(leidos) == len(channels) else
-            f"{len(channels) - len(leidos)} de {len(channels)} canales sin vista pública o sin respuesta")
-
-    if hits:
-        log.info("   [+] Telegram: %d mensajes con menciones en %d canales",
-                 len(hits), len(channels))
-    return hits
-
-
-def search_telegram(domain: str, use_browser: bool = False) -> Dict:
-    """
-    Fachada de Telegram: si la API de cliente (MTProto/Telethon) está configurada
-    y con sesión iniciada, la usa (más cobertura: histórico completo + descubrir
-    canales nuevos). Si no, cae a la vista web pública (t.me/s/), sin login.
-
-    Devuelve SIEMPRE un dict con la misma forma para que el orquestador lo trate
-    igual venga de donde venga:
-        {"hits": [...], "channels_discovered": [...], "mode": "mtproto"|"web",
-         "consulta": {...}}
-    """
-    motivo = ""
-    try:
-        from .telegram_mtproto import is_configured, session_exists, run_telegram_mtproto
-        if is_configured() and session_exists():
-            res = run_telegram_mtproto(domain)
-            # Si la sesión era válida (status 'ok'), nos fiamos de MTProto aunque
-            # venga vacío: ya cubre los canales curados + descubrimiento, así que
-            # relanzar la vía web sería red redundante. Solo caemos a la vía web si
-            # la sesión falló (needs_setup/error/no_config).
-            if res.get("status") in (None, "ok"):
-                return {
-                    "hits": [{**h, "extracto": ocultar_credenciales(h.get("extracto", ""))[0],
-                              "iocs": {k: v for k, v in (h.get("iocs") or {}).items() if k != "credenciales"}}
-                             for h in res.get("hits") or []],
-                    "channels_discovered": res.get("channels_discovered", []),
-                    "mode": "mtproto",
-                    "consulta": estado.leer({"status": "ok", **res}),
-                }
-            motivo = f"la sesión de Telegram falló ({ocultar_secretos(res.get('error') or res.get('status'))[:60]})"
-    except Exception as e:  # noqa: BLE001
-        motivo = "la sesión de Telegram falló"
-        log.debug("   [·] Telegram MTProto no disponible (%s); uso vista web.", ocultar_secretos(e))
-
-    info: Dict = {}
-    hits = search_telegram_leak_channels(domain, use_browser=use_browser, info=info)
-    cons = info.get("consulta") or estado.consulta(estado.NO_COMPROBADO, "sin datos")
-    if motivo:      # se esperaba el historial completo y solo se ha visto la web
-        cons = {**cons, "estado": estado.PARCIAL if cons["estado"] == estado.OK else cons["estado"],
-                "motivo": "; ".join(x for x in (motivo, cons.get("motivo")) if x)}
-    return {"hits": hits, "channels_discovered": [], "mode": "web", "consulta": cons}
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # ORQUESTADOR PRINCIPAL
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -2044,7 +1549,7 @@ def run_full_darkweb_scan(domain: str, intelx_key: str = "",
         "forum_registry": lambda: _search_forum_registry(domain),
         "hudson_rock": lambda: dict(hudson) if hudson and estado.comprobado(hudson) else check_hudson_rock(domain),
         "pulsedive": lambda: check_pulsedive(domain),
-        "paste_sites": lambda: search_paste_sites(domain, use_tor=use_tor, info=pastes_info),
+        "paste_sites": lambda: search_paste_sites(domain, use_tor=use_tor, info=pastes_info, presupuesto=_presupuesto(120)),
         "telegram": lambda: search_telegram(domain, use_browser=use_browser),
     }
     if use_tor and scan_leaksites:
@@ -2217,7 +1722,7 @@ def run_full_darkweb_scan(domain: str, intelx_key: str = "",
         # Usuarios/clientes con credenciales de nuestros portales robadas por
         # infostealer = riesgo de toma de cuenta (account takeover) → HIGH.
         summary["nivel_riesgo"] = "HIGH"
-    elif (total - len(summary["telegram_hits"]) > 0
+    elif (pastes.con_credenciales(summary["paste_hits"]) or summary["intelx_hits"]
           or any("." in str(h.get("variante") or "") for h in summary["telegram_hits"])
           or pulsedive_con_riesgo(summary["pulsedive"])):
         summary["nivel_riesgo"] = "MEDIUM"

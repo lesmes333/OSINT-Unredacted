@@ -205,6 +205,7 @@ encontrarlo no demuestra que no exista.
 | Brechas | XposedOrNot (por correo; por dominio con `XON_API_KEYS`), HIBP, LeakCheck, Dehashed | nada, o la clave de cada una |
 | Buscadores .onion | Ahmia, Haystak, Torch y otros | `--tor` |
 | Fuentes abiertas | urlscan, GitHub, Pastebin Pro, IntelX | sus claves |
+| Pastes | GitHub Gist, apagado de serie: su `robots.txt` pide que los programas no usen el buscador. Que un paste nombre el dominio no sube el riesgo; que lleve una contraseña al lado, sí | `PASTES_GIST=1` |
 | Ransomware | ransomware.live, RansomLook y las portadas de los leak sites | `--tor` para las portadas |
 | Foros | Los de `darkweb_onions.json` que se pueden leer sin cuenta | `--tor` |
 | Infostealers | Hudson Rock, por dominio y por correo | nada |
@@ -463,17 +464,17 @@ La integración continua pasa lo mismo en Python 3.11, 3.12 y 3.14, busca secret
 
 | Dónde | Qué hay |
 |---|---|
-| `main.py` | Opciones y orden de las fases |
+| `main.py`, `scripts/modules/argumentos.py` | Orden de las fases y opciones |
 | `scripts/modules/estado.py` | Cómo se representa «comprobado», «en parte» y «sin comprobar». Lo usan todos |
 | `scripts/modules/discovery.py`, `dns_async.py`, `dns_zone.py`, `correo_dns.py`, `dominios_parecidos.py`, `wordlists.py` | Descubrimiento y DNS |
-| `scripts/modules/asset_inventory.py`, `hosting.py`, `nmap_import.py`, `dns_hygiene.py`, `mapa_dns.py` | Inventario e higiene |
+| `scripts/modules/asset_inventory.py`, `entornos.py`, `certificados.py`, `riesgo_activos.py`, `hosting.py`, `nmap_import.py`, `dns_hygiene.py`, `mapa_dns.py` | Inventario e higiene |
 | `scripts/modules/threat_intel.py`, `shodan_intel.py`, `netlas_intel.py`, `bevigil.py`, `socradar.py` | Reputación y plataformas |
 | `scripts/modules/fingerprint.py`, `cve_exploit.py`, `incibe.py` | Tecnologías y CVE |
-| `scripts/modules/exposure.py`, `darkweb_sources.py`, `darkweb_forums.py`, `darkweb_monitor.py`, `telegram_mtproto.py`, `pivot.py`, `ioc_extractor.py` | Exposición y dark web |
-| `scripts/modules/vigilancia.py`, `diario.py`, `comprobar_correos.py`, `identidad.py`, `personas.py`, `rotacion.py` | Vigilancia y correos |
+| `scripts/modules/exposure.py`, `darkweb_sources.py`, `menciones.py`, `pastes.py`, `telegram_web.py`, `darkweb_forums.py`, `darkweb_monitor.py`, `telegram_mtproto.py`, `pivot.py`, `ioc_extractor.py` | Exposición y dark web |
+| `scripts/modules/vigilancia.py`, `vigilancia_clases.py`, `vigilancia_ip.py`, `vigilancia_cache.py`, `vigilancia_texto.py`, `fase_vigilancia.py`, `diario.py`, `comprobar_correos.py`, `identidad.py`, `personas.py`, `rotacion.py` | Vigilancia y correos |
 | `scripts/modules/github_org.py`, `codigo_org.py` | Código de la organización |
 | `scripts/modules/diffing.py`, `cambios_amenazas.py`, `intel_store.py`, `entities.py` | Memoria y cambios |
-| `scripts/modules/recomendaciones.py`, `hallazgos.py`, `informe_unico.py`, `enlaces.py`, `report.py`, `informe_bloques.py`, `ui.py` | Recomendaciones e informes |
+| `scripts/modules/recomendaciones.py`, `guias.py`, `cobertura_fuentes.py`, `recomendaciones_texto.py`, `hallazgos.py`, `informe_unico.py`, `enlaces.py`, `report.py`, `report_util.py`, `informe_bloques.py`, `ui.py` | Recomendaciones e informes |
 | `scripts/modules/salud.py`, `diagnostics.py`, `avisos.py`, `tiempos.py` | Operación |
 | `scripts/hooks/`, `.github/workflows/` | Hooks de git e integración continua |
 
