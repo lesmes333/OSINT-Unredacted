@@ -95,6 +95,17 @@ def inspectores() -> List[str]:
     return sorted({v.emisor for v in _controles() if v.emisor})
 
 
+def inexistentes(dominios: List[str]) -> List[str]:
+    """Los que el DNS asegura que no existen. Se pregunta tres veces (los servidores se reparten al azar):
+    basta con que una conteste otra cosa, o no conteste, para no darlo por inexistente."""
+    if not activada():
+        return []
+    from .correo_dns import consultar_dns
+    malos = {d for d, r in run_parallel(lambda d: all(consultar_dns(d, t).inexistente for t in ("SOA", "NS", "A")),
+                                        list(dominios), max_workers=8, label="red") if r is True}
+    return [d for d in dominios if d in malos]
+
+
 def dns_fiable() -> str:
     """"" si el DNS que usa la herramienta contesta bien; si no, qué le pasa."""
     if not activada():

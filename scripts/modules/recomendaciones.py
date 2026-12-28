@@ -1024,6 +1024,15 @@ def _control(nombre: str) -> str:
     return str(nombre).lower().replace("-", "_")
 
 
+def _pasos_correo(problemas: List[Dict], dmarc: Dict) -> List[str]:
+    """Los pasos de ESTE dominio. Con los generales, uno que ya rechaza los correos falsos leía «p=none»."""
+    pasos = list(dict.fromkeys(f"{p['control']}: {p['accion']}" for p in problemas if p.get("accion")))
+    politica = dmarc.get("politica_efectiva")
+    if dmarc.get("estado") == "ok" and politica in ("quarantine", "reject"):
+        pasos.append(f"No bajar la política DMARC mientras tanto: ya está en p={politica}, y eso es lo que protege al dominio.")
+    return pasos
+
+
 def _de_correo(data: Dict, dominio: str) -> List[Dict]:
     """Problemas de la protección del correo que se han LEÍDO en el DNS. Un control que
     no contestó no da ninguno."""
@@ -1068,6 +1077,10 @@ def _de_correo(data: Dict, dominio: str) -> List[Dict]:
         ficha["por_que"] = ("El dominio ya está protegido contra la suplantación. " if correo["suplantable"] == "no" else
                             "Los correos que suplanten al dominio ya van a no deseados. ") + \
             "Lo que falta refuerza esa protección, cifra mejor el correo que llega o avisa cuando algo falla: suma, pero no corre prisa."
+    ficha["pasos"] = {"corregir": _pasos_correo([p for p, _, _ in vale], controles.get("dmarc") or {})}
+    if not any(p["control"] in ("SPF", "DKIM", "DMARC") for p, _, _ in vale):
+        # Nada de esto puede parar un correo nuestro: no hace falta listar quién envía.
+        ficha["pasos"]["verificar"] = ["Volver a leer en el DNS los registros que cita la evidencia y comprobar que siguen igual."]
     return [ficha]
 
 

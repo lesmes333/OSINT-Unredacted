@@ -303,6 +303,10 @@ def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Di
 # ------------------------------------------------------------
 # El libro
 # ------------------------------------------------------------
+def _clave_pasos(t: Dict) -> str:
+    return f"{t['tipo']} {t['pasos']}"
+
+
 def _cuantos(t: Dict) -> str:
     datos = all(f[-1] == DATO for f in t["detalle"])
     return _plural(len(t["detalle"]), "dato" if datos else "sitio", "datos" if datos else "sitios")
@@ -475,17 +479,20 @@ def libro(d: Dict):
     # ---------- Paso a paso ----------
     filas, donde = [], {}
     for t in tareas:
-        if t["tipo"] in donde:
+        # Los pasos pueden ser propios del caso (el correo de cada dominio): entonces van aparte.
+        clave_pasos = _clave_pasos(t)
+        if clave_pasos in donde:
             continue
-        donde[t["tipo"]] = len(filas)
+        donde[clave_pasos] = len(filas)
+        corta = t["corta"] + (f" ({', '.join(t['dominios'])})" if t["tipo"] == "correo_dns" else "")
         for momento, clave in (("1. Comprobar", "verificar"), ("2. Cortar el problema", "contener"), ("3. Arreglar", "corregir")):
-            filas += [[t["corta"], momento, p.replace("`", "")] for p in t["pasos"].get(clave) or []]
-        filas += [[t["corta"], "4. Hecho cuando", p.replace("`", "")] for p in t["cerrado_cuando"]]
+            filas += [[corta, momento, p.replace("`", "")] for p in t["pasos"].get(clave) or []]
+        filas += [[corta, "4. Hecho cuando", p.replace("`", "")] for p in t["cerrado_cuando"]]
     _, r1 = _hoja(wb, "Paso a paso", "Cómo se hace cada tipo de tarea", "Los pasos valen para todas las tareas del mismo tipo.",
                   [("Tarea", 40), ("Momento", 22), ("Paso", 130)], filas, e)
     for equipo, (ws, f0, suyas) in hojas.items():
         for i, t in enumerate(suyas):
-            _enlazar(ws.cell(row=f0 + i, column=15), "Paso a paso", r1 + donde[t["tipo"]], e)
+            _enlazar(ws.cell(row=f0 + i, column=15), "Paso a paso", r1 + donde[_clave_pasos(t)], e)
 
     _resumen(res, d, sitio, e)
     wb.calculation.fullCalcOnLoad = True

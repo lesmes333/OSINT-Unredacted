@@ -94,6 +94,44 @@ class TestInformeUnico(unittest.TestCase):
         self.assertIn("sin dato", iu.para_ia_md(m))
         self.assertIn("No contestó", iu.a_html(m))
 
+    def _fila(self, inv=None, **threat):
+        d = _informe()
+        d["discovery"]["inventario"].update({"consulta": {"estado": "ok"}, **(inv or {})})
+        d["threat_intel"] = threat
+        m = _modelo(recs=[], informes={"ejemplo.com": d})
+        return m, m["por_dominio"][0]
+
+    def test_sin_mirar_no_es_cero(self):
+        nada, a_medias, ok = ({"consulta": {"estado": e}, "results": []} for e in ("no_comprobado", "parcial", "ok"))
+        for vul in ({}, {"vulnerabilities": nada}, {"vulnerabilities": a_medias}):
+            m, x = self._fila({"cobertura": {"tls": {"estado": "no_comprobado"}}}, **vul)
+            self.assertEqual((x["vulnerabilidades"], x["certificados_con_problemas"], m["cifras"]["vulnerabilidades"]), (None, None, None))
+            self.assertIn("| 1 | sin dato | sin dato | sin dato |", iu.para_ia_md(m))
+            self.assertIn("Sin dato: no se han podido comprobar", iu.a_html(m))
+        m, x = self._fila({"cobertura": {"tls": {"estado": "ok"}}}, vulnerabilities=ok,
+                          darkweb={"dark_sources": {"infostealer": {"status": "success", "users": 0}}})
+        self.assertEqual((x["vulnerabilidades"], x["certificados_con_problemas"], x["cuentas_de_clientes_robadas"]), (0, 0, 0))
+        self.assertEqual((m["cifras"]["vulnerabilidades"], m["cifras"]["cuentas_de_clientes"], x["al_menos"]), (0, 0, []))
+
+    def test_lo_hallado_a_medias_es_un_minimo(self):
+        vul = {**_informe()["threat_intel"]["vulnerabilities"], "consulta": {"estado": "parcial"}}
+        m, x = self._fila(vulnerabilities=vul)
+        self.assertEqual((x["vulnerabilidades"], x["al_menos"]), (1, ["vulnerabilidades"]))
+        self.assertIn("1 o más", iu.para_ia_md(m))
+        self.assertIn(">1 o más<", iu.a_html(m))
+
+    def test_un_fallo_visto_solo_por_la_ip_tambien_cuenta(self):
+        def con(donde):
+            return {"consulta": {"estado": "ok"}, "results": [{"technology": "Python", "version": "3", "hosts": donde, "cves": [{"id": "CVE-2025-0001"}]}]}
+        self.assertEqual(self._fila(vulnerabilities=con([IP]))[1]["vulnerabilidades"], 1)
+        self.assertEqual(self._fila(vulnerabilities=con(["1.1.1.1"]))[1]["vulnerabilidades"], 1)      # en ningún inventario: cuenta donde salió
+        # Visto en el escaneo de uno, pero en una máquina que es del otro.
+        a, b = _informe(), {"dominio_analizado": "ejemplo.net", "discovery": {"inventario": {"activos": [{"host": "x.ejemplo.net", "ips": ["1.0.0.1"]}]}},
+                            "threat_intel": {"vulnerabilities": {"consulta": {"estado": "ok"}, "results": []}}}
+        a["threat_intel"]["vulnerabilities"] = con(["1.0.0.1"])
+        filas = {x["dominio"]: x["vulnerabilidades"] for x in _modelo(recs=[], informes={"ejemplo.com": a, "ejemplo.net": b})["por_dominio"]}
+        self.assertEqual(filas, {"ejemplo.com": 0, "ejemplo.net": 1})
+
     def test_las_versiones_cuadran(self):
         m = _modelo(recs=[_rec(), _rec(2, "software_vulnerable", "software:nginx", "ESTA SEMANA", elementos=["CVE-2021-23017"], niveles={"CVE-2021-23017": 3})])
         md, js, h = iu.para_ia_md(m), json.loads(iu.para_ia_json(m)), iu.a_html(m)

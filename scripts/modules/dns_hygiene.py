@@ -46,6 +46,7 @@ from typing import Dict, List, Optional, Sequence
 from . import estado
 from .asset_inventory import resolve_host
 from .dns_zone import DnsZone
+from .report_util import cifra
 from .utils import escribir_atomico, get_logger, run_parallel
 
 log = get_logger()
@@ -764,6 +765,7 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
         "ok": len(acciones["ok"]),
         "inactivos": len(acciones["inactivos"]),
         "certificados_mal": len(inventario.get("certificados_con_problemas", []) or []),
+        "certificados_mal_texto": cifra(len(inventario.get("certificados_con_problemas", []) or []), estado.de_certificados(inventario)),
         "huerfanos": len(inventario.get("huerfanos_balanceador", []) or []),
         "zona_cargada": bool(zone),
         "infra_configurada": infra_configurada,
@@ -824,7 +826,7 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
     L += ["RESUMEN",
           f"  Nombres analizados      : {r['total']}  ({r['resuelven']} resuelven)",
           f"  BORRAR                  : {r['borrar']}",
-          f"  ARREGLAR                : {r['arreglar']}  (certificados con problemas: {r['certificados_mal']})",
+          f"  ARREGLAR                : {r['arreglar']}  (certificados con problemas: {r.get('certificados_mal_texto', r['certificados_mal'])})",
           f"  REVISAR                 : {r['revisar']}"
           + (f"  ({r['huerfanos_con_dudas']} sin servicio web que NO se proponen borrar: hay dudas)"
              if r.get("huerfanos_con_dudas") else ""),

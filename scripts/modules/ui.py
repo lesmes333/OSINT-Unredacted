@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 from . import estado
 from .informe_bloques import texto_plano
 from .report import Informe, _d, _dd, _l, _n, cifra, consulta_de, en_texto, frase, orden_cve, puertos_barridos
+from .report_util import _entorno
 from .utils import ocultar_secretos
 
 try:
@@ -288,7 +289,7 @@ def table_inventory(inv: Dict, limit: int = 60):
             for p, d in _d(inv.get("por_proveedor")).items() if isinstance(d, dict)])
     ent = _d(inv.get("por_entorno"))
     if ent:
-        _linea(_C("  Entornos: ", "dim"), ", ".join(f"{k} {v}" for k, v in sorted(ent.items(),
+        _linea(_C("  Entornos: ", "dim"), ", ".join(f"{_entorno(k)} {v}" for k, v in sorted(ent.items(),
                 key=lambda kv: -_n(kv[1]))))
 
     def puertos(a: Dict) -> _C:
@@ -309,7 +310,7 @@ def table_inventory(inv: Dict, limit: int = 60):
             ("IP", {"style": "dim", "no_wrap": True}),
             ("Puertos abiertos", {}), ("Riesgo", {"justify": "center"})],
            [[_s(a.get("host")) + (" 🆕" if a.get("es_nuevo") else ""),
-             _C(_d(a.get("entorno_info")).get("entorno", ""), "bold yellow"
+             _C(_entorno(_d(a.get("entorno_info")).get("entorno")), "bold yellow"
                 if _d(a.get("entorno_info")).get("no_productivo") else "dim"),
              _s(a.get("proveedor")) + (" (CDN)" if a.get("tras_cdn") else ""), destino(a), puertos(a),
              _riesgo(_d(a.get("riesgo")).get("nivel"))]
@@ -366,7 +367,7 @@ def table_inventory_changes(cambios: Dict):
     filas = []
     for titulo, clave, estilo, pinta in (
             ("🆕 Activos nuevos", "activos_nuevos", "bold green",
-             lambda c: f"{c.get('host')} ({c.get('proveedor', '')}, {c.get('entorno', '')})"),
+             lambda c: f"{c.get('host')} ({c.get('proveedor', '')}, {_entorno(c.get('entorno'))})"),
             ("🔌 Puertos abiertos nuevos", "puertos_nuevos", "bold red",
              lambda c: f"{c.get('host')}:{c.get('puerto')} {c.get('servicio', '')}"),
             ("🔒 Puertos ya cerrados", "puertos_cerrados", "green", lambda c: f"{c.get('host')}:{c.get('puerto')}"),

@@ -1643,6 +1643,20 @@ def main(argv=None):
     return _con_turno(args, run_escaneo)
 
 
+def _sin_existir(domains: list) -> list:
+    """Los que no existen: buscarles nombres y filtraciones son miles de preguntas para nada."""
+    try:
+        from scripts.modules import red
+        malos = red.inexistentes(domains)
+    except Exception as e:  # noqa: BLE001
+        ui.warn(f"No se ha podido comprobar si los dominios existen: {_limpio(e)}")
+        return []
+    for d in malos:
+        ui.error(f"{d}: el dominio no existe, así que no se analiza. Revisa que esté bien escrito "
+                 "(COMPROBAR_RED=0 lo analiza igualmente).")
+    return malos
+
+
 def run_escaneo(args) -> int:
     """Escaneo completo de uno o varios dominios. Códigos de salida: ver `python main.py -h`."""
     reanudado = None
@@ -1680,6 +1694,10 @@ def run_escaneo(args) -> int:
 
     if not _comprobaciones_previas(args, con_docker=do_fp and not reanudado, con_red=not reanudado):
         return SALIDA_PREVIA
+    no_existen = [] if reanudado else _sin_existir(domains)
+    domains = [d for d in domains if d not in no_existen]
+    if not domains:
+        return SALIDA_PREVIA
 
     ui.info(
         f"\n[dim]Objetivos:[/] [bold]{len(domains)}[/]   "
@@ -1692,6 +1710,7 @@ def run_escaneo(args) -> int:
     )
 
     lote = Lote(args, domains)
+    lote.fallos += [f"{d}: el dominio no existe, no se ha analizado" for d in no_existen]
     registros: list = []
     try:
         if reanudado:

@@ -4,6 +4,7 @@ import os
 import socket
 import ssl
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -123,6 +124,43 @@ class Salida(unittest.TestCase):
                 self.assertEqual(salud.red_y_dns()[0]["estado"], esperado)
 
 
+class DominioInexistente(unittest.TestCase):
+    NO, SI, CALLA = cd.Respuesta(cd.AUSENTE, inexistente=True), cd.Respuesta(cd.AUSENTE), cd.Respuesta(cd.SIN_RESPUESTA)
+
+    def _con(self, respuestas):
+        vistas = []
+
+        def consultar(d, _t):
+            vistas.append(d)
+            r = respuestas[d]
+            return r[(vistas.count(d) - 1) % len(r)]
+        with mock.patch.object(cd, "consultar_dns", side_effect=consultar):
+            return red.inexistentes(list(respuestas))
+
+    def test_solo_si_todas_las_respuestas_coinciden(self):
+        self.assertEqual(self._con({"mal.example": [self.NO], "bien.example": [self.SI], "callado.example": [self.CALLA],
+                                    "duda.example": [self.NO, self.NO, self.SI], "corte.example": [self.NO, self.CALLA]}), ["mal.example"])
+        with mock.patch.dict(os.environ, {"COMPROBAR_RED": "0"}):
+            self.assertEqual(self._con({"mal.example": [self.NO]}), [])
+
+    def test_no_se_analiza_y_los_demas_siguen(self):
+        import main
+        with tempfile.TemporaryDirectory() as d:
+            for malos, analizados, codigo in ((["mal.example"], ["bien.example"], main.SALIDA_ERROR),
+                                              (["mal.example", "bien.example"], None, main.SALIDA_PREVIA)):
+                args = main.parse_args(["-y", "--no-portscan"])
+                args.output_dir = d
+                with mock.patch.object(main, "collect_domains", return_value=["mal.example", "bien.example"]), \
+                        mock.patch.object(main, "_comprobaciones_previas", return_value=True), \
+                        mock.patch.object(red, "inexistentes", return_value=malos), mock.patch.object(main, "_cerrar_lote"), \
+                        mock.patch.object(main, "_escanear") as escanear:
+                    self.assertEqual(main.run_escaneo(args), codigo)
+                if analizados is None:
+                    escanear.assert_not_called()
+                else:
+                    self.assertEqual(escanear.call_args.args[0], analizados)
+
+
 class NoTranquilizarSinMirar(unittest.TestCase):
     def test_personas(self):
         ok = {"consultados": 5, "consulta": estado.consulta(estado.OK)}
@@ -157,6 +195,14 @@ class Entornos(unittest.TestCase):
         normal = ai.classify_environment("tienda.ejemplo.com", "ejemplo.com")
         self.assertEqual((normal["entorno"], normal["supuesto"]), ("produccion", True))
         self.assertFalse(ai.classify_environment("www.ejemplo.com", "ejemplo.com")["supuesto"])
+
+    def test_en_pantalla_no_queda_un_hueco(self):
+        import inspect
+        from scripts.modules import ui
+        fuente = inspect.getsource(ui)
+        self.assertNotIn('get("entorno", "")', fuente)
+        self.assertNotIn("get('entorno', '')", fuente)
+        self.assertEqual(ui._entorno(""), "sin determinar")
 
     def test_el_riesgo_dice_por_que(self):
         r = ai.evaluar_riesgo({"entorno_info": ai.classify_environment("lan.ejemplo.com", "ejemplo.com"), "fuentes": ["certspotter"]})

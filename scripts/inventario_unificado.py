@@ -48,7 +48,8 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUTS = os.path.join(RAIZ, "outputs")
 sys.path.insert(0, RAIZ)
 
-from scripts.modules import enlaces, hosting, informe_unico, nmap_import  # noqa: E402
+from scripts.modules import enlaces, estado, hosting, informe_unico, nmap_import  # noqa: E402
+from scripts.modules.report_util import cifra  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402
 
 # «SIN EVALUAR» va por delante de BAJO: no saber no es lo mismo que estar bien.
@@ -1166,7 +1167,7 @@ def escribir_higiene_unificada(ejecuciones: Dict[str, Dict[str, dict]], destino:
         hig = (_higiene_guardada(carpeta) or {}).get("resumen") or {}
         piezas.append((dom, contenido, hig, {
             "huerfanos": len(datos.get("huerfanos_balanceador") or []),
-            "certs": len(datos.get("certificados_con_problemas") or []),
+            "certs": cifra(len(datos.get("certificados_con_problemas") or []), estado.de_certificados(datos)),
             "caidos": len(datos.get("servicios_caidos") or []),
             "fuera_infra": len(datos.get("fuera_infra_conocida") or []),
             "colgantes": len(datos.get("cnames_colgantes") or []),

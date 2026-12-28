@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts import recomendaciones as cli  # noqa: E402
-from scripts.modules import cambios_amenazas as ca, diffing, intel_store, recomendaciones as rec  # noqa: E402
+from scripts.modules import cambios_amenazas as ca, diffing, intel_store, recomendaciones as rec, recomendaciones_texto as rt  # noqa: E402
 
 DOM = "ejemplo.com"
 APACHE = "[Sat Nov 07 10:11:12.131415 2025] [:error] [pid 100] [client 203.0.113.5:40000] WAF: Access denied"
@@ -881,6 +881,21 @@ class TestCorreoYSuplantacion(unittest.TestCase):
         leves = _de(rec.desde_informe(_informe(threat=_correo(("CAA", "Baja", "CAA: no hay.")))), "correo_dns")
         self.assertEqual([r["plazo"] for r in leves], ["CUANDO SE PUEDA"])
         self.assertNotIn("CAA: CAA:", " ".join(leves[0]["evidencia"]))
+
+    def test_los_pasos_del_correo_son_los_del_dominio(self):
+        def pasos(politica, est, *problemas):
+            r, = _de(rec.desde_informe(_informe(threat=_correo(*problemas, dmarc={"estado": est, "politica_efectiva": politica, "consulta": OK}))), "correo_dns")
+            return " ".join(r["pasos"]["corregir"]), r
+        for politica in ("reject", "quarantine"):
+            texto, r = pasos(politica, "ok", ("MTA-STS", "Baja", "No está."), ("TLS-RPT", "Baja", "No está."))
+            self.assertNotIn("p=none", texto)
+            self.assertIn(f"ya está en p={politica}", texto)
+            self.assertIn("MTA-STS: Cambiarlo.", texto)
+            md = rt._md_guia(r["tipo"], "", r["pasos"])
+            self.assertNotIn("p=none", md)
+            self.assertIn("Volver a leer", md)
+        texto, _ = pasos("none", "solo_vigila", ("DMARC", "Alta", "Solo vigila."))
+        self.assertEqual(texto, "DMARC: Cambiarlo.")
 
     def test_correo_tambien_en_discovery(self):
         d = _informe(discovery=_correo(("DMARC", "Alta", "No hay DMARC.")))

@@ -548,7 +548,8 @@ GUIAS: Dict[str, Dict] = {
         "contener": [],
         "corregir": [
             "Aplicar el cambio que indica la evidencia.",
-            "DMARC se sube por pasos: p=none con informes, después quarantine y al final reject, revisando en los informes que el correo legítimo pasa.",
+            "Si no hay DMARC o está en p=none, se sube por pasos: p=none con informes, después quarantine y al final reject, revisando en los informes que el correo legítimo pasa.",
+            "Si ya está en quarantine o reject, no se baja: lo demás se arregla sin tocar esa política.",
         ],
         "cerrado_cuando": ["El siguiente escaneo lee el registro corregido y no se ha perdido correo legítimo."],
     },

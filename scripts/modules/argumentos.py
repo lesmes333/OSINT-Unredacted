@@ -16,7 +16,8 @@ CODIGOS_SALIDA = """Códigos de salida:
   1    terminado, pero un dominio, una fase o un informe falló o no acabó a tiempo. Una
        fuente que no contesta no cuenta: sale en el informe como «sin comprobar»
   2    petición incorrecta (falta un fichero, un valor no vale)
-  3    no se ha empezado: sin espacio en disco o sin dependencias
+  3    no se ha empezado: sin espacio en disco, sin dependencias, sin red o
+       porque ningún dominio existe
   4    no se ha empezado: hay otra ejecución en marcha sobre la misma carpeta
   130  interrumpido con Ctrl+C
 Con --diario: 0 sin novedades, 10 hay novedades, 20 sin novedades pero con algo sin comprobar."""

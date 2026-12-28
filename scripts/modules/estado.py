@@ -102,3 +102,11 @@ def resumen(resultados: Iterable) -> Dict[str, int]:
     for r in resultados:
         out[leer(r)["estado"]] += 1
     return out
+
+
+def de_certificados(inventario: Optional[Dict]) -> Dict:
+    """Si se miraron los certificados. El inventario puede estar bien y ellos no: van aparte."""
+    inv = inventario if isinstance(inventario, dict) else {}
+    cobertura = inv.get("cobertura")
+    c = cobertura.get("tls") if isinstance(cobertura, dict) else None
+    return c if isinstance(c, dict) and c.get("estado") in ESTADOS else leer(inv)

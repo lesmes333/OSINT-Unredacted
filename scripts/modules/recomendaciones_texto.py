@@ -60,8 +60,8 @@ def para_hoy(recs: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
     return hoy, [r for r in recs if r.get("plazo") != "HOY" and (r.get("seguimiento") or {}).get("vencida")]
 
 
-def _md_guia(tipo: str, por_que: str = "") -> str:
-    g = GUIAS[tipo]
+def _md_guia(tipo: str, por_que: str = "", pasos: Dict = None) -> str:
+    g = {**GUIAS[tipo], **(pasos or {})}
     out = [f"**Por qué importa.** {por_que or g['por_que']}", ""]
     for campo, titulo in _PASOS:
         if g.get(campo):
@@ -289,7 +289,7 @@ def _md_rec(r: Dict) -> str:
            f"Clave para `hallazgos.json`: {Cod(r['clave']).md()}", "",
            f"**Qué se ha visto.** {md(r['resumen'])}", "", "**Evidencia**"]
     out += [f"- {md(e)}" for e in r["evidencia"]] or ["- (ver el informe)"]
-    out += ["", _md_guia(r["tipo"], r.get("por_que", "")), "---", ""]
+    out += ["", _md_guia(r["tipo"], r.get("por_que", ""), r.get("pasos")), "---", ""]
     return "\n".join(out)
 
 
@@ -391,7 +391,7 @@ def a_html(recs: List[Dict], fecha: str, dominios: List[str], personas: List[Dic
         f"<button data-e='{html.escape(e)}'>{html.escape(e)}</button>" for e in equipos)
     tarjetas = []
     for r in recs:
-        g = GUIAS[r["tipo"]]
+        g = {**GUIAS[r["tipo"]], **(r.get("pasos") or {})}
         pasos = "".join(
             f"<h3>{html.escape(t)}</h3><ul>{''.join(f'<li>{_h(p)}</li>' for p in g[c])}</ul>"
             for c, t in _PASOS if g.get(c))

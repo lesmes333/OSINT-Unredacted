@@ -477,8 +477,7 @@ class Informe:
         return self.con("puertos", self.inv)
 
     def _c_tls(self) -> Dict:
-        c = _d(_d(self.inv.get("cobertura")).get("tls"))
-        return c if c.get("estado") in estado.ESTADOS else consulta_de(self.inv)
+        return estado.de_certificados(self.inv)
 
     def c_exploit(self) -> Dict:
         c = _d(_d(self.vuln.get("fuentes")).get("exploitdb"))
