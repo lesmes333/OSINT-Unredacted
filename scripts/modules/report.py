@@ -22,7 +22,7 @@ import os
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import enlaces, estado
+from . import enlaces, estado, pista_contrasena
 from .informe_bloques import (Aviso, Cod, Crudo, Enl, Eti, Gris, H, Ir, Jun, Lin, Neg, Nota, P, Pleg, Puntos, Seccion,
                               Tabla, grafo, pagina, texto_plano)
 from .diffing import nombres_nuevos
@@ -36,6 +36,20 @@ from .report_util import (  # noqa: F401 (también se usan desde aquí)
 )
 
 log = get_logger()
+
+
+def _pista(x: Dict) -> List[Any]:
+    t = pista_contrasena.en_texto(x)
+    return [Neg(t)] if t else []
+
+
+def _con_pista(texto: str, x: Dict) -> Any:
+    pista = _pista(x)
+    return Lin(texto, *pista) if pista else texto
+
+
+def _consejo(*hits: Dict) -> List[Any]:
+    return [P(pista_contrasena.CONSEJO, clase="muted")] if any(map(pista_contrasena.de, hits)) else []
 
 
 # ============================================================
@@ -1327,7 +1341,7 @@ class Informe:
                                                                                      *([Cod(_corto(x.get("url")
                                                                                              or x.get("enlace"),
                                                                                              120))] if x.get("url")
-                                                                                       or x.get("enlace") else []))])
+                                                                                       or x.get("enlace") else []), *_pista(x))])
         out += [H("Leak sites, foros y Telegram"), Tabla(["Fuente", "Resultado"], filas)]
         mudos = _d(ds.get("foros_sin_respuesta"))
         if mudos:
@@ -1335,6 +1349,8 @@ class Informe:
                             Tabla(["Foro", "Por qué"], [[k, ocultar_secretos(texto_plano(v))] for k, v in mudos.items()])))
         if detalle:
             out.append(Tabla(["Fuente", "Sitio", "Coincide", "Fecha", "Extracto"], detalle, tope=100, tope_md=60))
+            out += _consejo(*(x for k in ("leaksites_hits", "ransomlook_hits", "forum_hits", "tor_search_hits", "telegram_hits", "paste_hits",
+                                          "intelx_hits") for x in _dd(ds.get(k))[:30]))
         pd = _d(ds.get("pulsedive"))
         if pd:
             riesgo = str(pd.get("risk") or "")
@@ -1354,8 +1370,8 @@ class Informe:
                 Tabla(["Tipo", "Dónde", "Qué dice", "Contexto"], [
                     [x.get("tipo", ""), x.get("grupo") or x.get("fuente") or x.get("motor") or "",
                      _corto(x.get("victima") or x.get("variante"), 80),
-                     _corto(x.get("contexto") or x.get("extracto") or x.get("texto"), 160)] for x in filas], tope=60,
-                      tope_md=40)]
+                     _con_pista(_corto(x.get("contexto") or x.get("extracto") or x.get("texto"), 160), x)] for x in filas], tope=60,
+                      tope_md=40), *_consejo(*filas)]
 
     def _rastreo(self) -> List[Any]:
         an = _dd(self.dw.get("analyzed_threats"))
@@ -1396,7 +1412,8 @@ class Informe:
         if hits:
             out.append(Tabla(["Fuente", "Semilla", "Extracto"],
                              [[x.get("fuente") or x.get("foro", ""), Cod(x.get("variante") or x.get("termino")),
-                               _corto(x.get("extracto"), 200)] for x in hits], tope=30, tope_md=20))
+                               _con_pista(_corto(x.get("extracto"), 200), x)] for x in hits], tope=30, tope_md=20))
+            out += _consejo(*hits)
         return out
 
     def _direcciones_onion(self) -> List[Any]:
@@ -1626,7 +1643,8 @@ class Informe:
         hall = _l(_d(sr.get("dark_web")).get("findings"))
         if hall:
             bloques.append(Pleg(f"Hallazgos de dark web ({len(hall)})",
-                                Puntos([_corto(ocultar_secretos(texto_plano(x)), 260) for x in hall[:30]])))
+                                Puntos([_corto(ocultar_secretos(texto_plano({k: v for k, v in x.items() if k != pista_contrasena.CAMPO}
+                                                                             if isinstance(x, dict) else x)), 260) for x in hall[:30]])))
         if _d(asm.get("by_type")):
             bloques.append(Pleg("Activos de la superficie externa",
                                 P(", ".join(f"{k}: {v}" for k, v in asm["by_type"].items())),
@@ -1639,11 +1657,16 @@ class Informe:
                         P(f"Consulta: {en_texto(consulta_de(ident))}.", clase="muted")]
             filas = [[Cod(x.get("target")), frase(rr.get("registros"), consulta_de(x), "registro(s)", "ninguno"),
                       rr.get("usuarios_distintos", "-"), rr.get("primer_registro") or "-", rr.get("ultimo_registro")
-                      or "-"]
+                      or "-", rr.get("hasta") or "-"]
                      if (rr := _d(x.get("resumen"))) else [Cod(x.get("target")), en_texto(consulta_de(x)), "-", "-",
-                                                           "-"] for x in _dd(ident.get("results"))]
+                                                           "-", "-"] for x in _dd(ident.get("results"))]
             if filas:
-                bloques.append(Tabla(["Objetivo", "Registros", "Usuarios distintos", "Primero", "Último"], filas))
+                bloques.append(Tabla(["Objetivo", "Registros", "Usuarios distintos", "Primero", "Último", "Consultado"], filas))
+        if pistas := pista_contrasena.recoger(sr):
+            bloques += [H("Pistas de las contraseñas de nuestras cuentas"),
+                        Tabla(["Cuenta", "Página", "Pista", "Fecha"], [[Cod(x["cuenta"]), Cod(x["pagina"]) if x["pagina"] else "sin dato", Cod(x["pista"]),
+                                                                       x["fecha"] or "sin fecha"] for x in pistas]),
+                        P(pista_contrasena.CONSEJO, clase="muted")]
         return Seccion("socradar", "SOCRadar", bloques, "incidentes: " + cifra(n_inc, consulta_de(inc)) if inc
                        else "")
 

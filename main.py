@@ -28,7 +28,7 @@ import time
 from scripts.modules import arranque
 
 arranque.preparar()      # antes que los demás: varios leen el entorno al importarse
-from scripts.modules import estado, tiempos, ui
+from scripts.modules import estado, pista_contrasena, tiempos, ui
 from scripts.modules.utils import escribir_atomico, get_logger, is_valid_domain, leer_dominio, run_named_parallel, setup_logging
 from scripts.modules.argumentos import (  # noqa: F401 (también se usan desde aquí)
     PeticionIncorrecta, _dominios_env, _entero, _leer_lista, _limpio, _motivo, _pedidos, avisar_sin_efecto,
@@ -169,10 +169,10 @@ class Lote:
         self.vigilados = sorted({*self.dominios, *_habituales(args)})
         # Dominios secundarios que se miran por encima. Apagado si no se configura.
         self.ligeros = set(_dominios_env("DOMINIOS_LIGEROS"))
-        # Otros dominios de la organización: los del mismo lote, los de DOMINIOS_PROPIOS
-        # (.env) y los de targets.txt (la lista habitual). Una redirección hacia ellos es
-        # una migración, no un salto a un dominio ajeno.
+        # Otros dominios de la organización: los del mismo lote, los de DOMINIOS_PROPIOS (.env) y los
+        # de targets.txt. Una redirección hacia ellos es una migración, no un salto a un dominio ajeno.
         self.propios = sorted({*self.vigilados, *_dominios_env("DOMINIOS_PROPIOS"), *self.ligeros})
+        pista_contrasena.registrar(self.propios)
         self.github = None
         self._codigo = None
         self._nombres = None
@@ -950,9 +950,9 @@ def _fases_en_paralelo(rec: dict, args, lote: Lote, discovery) -> None:
                 _hecho("socradar", sr.run_all(
                     spend_credits=args.socradar_credits,
                     asm_max_pages=_entero("SOCRADAR_ASM_MAX_PAGES", 0),
-                    # Identity Intelligence (solo si se permiten créditos): el dominio y
-                    # los correos públicos.
-                    identity_targets=list(dict.fromkeys([domain, *correos])),
+                    # Identity Intelligence (solo si se permiten créditos): un crédito por dominio.
+                    # Los correos, cada uno con el suyo, solo si se piden.
+                    identity_targets=list(dict.fromkeys([domain, *(correos if _entero("SOCRADAR_IDENTITY_CORREOS", 0) else [])])),
                     max_credits=_entero("SOCRADAR_MAX_CREDITS", 10),
                 ))
         return {}
@@ -1377,9 +1377,9 @@ def run_emails(args) -> int:
     lista = _lista_vigilancia(args)
     ui.info(f"Comprobando {len(filas)} correo(s)" + (f" con fecha de corte {corte.strftime('%d/%m/%Y')}" if corte else "")
             + (" · dark web vía Tor" if args.tor else " · sin Tor (añade --tor para foros y buscadores .onion)"))
+    pista_contrasena.registrar(pista_contrasena.activada() and [*_dominios_env("DOMINIOS_PROPIOS"), *_habituales(args)])
     with ui.progress_status("Consultando infostealers, brechas y dark web…"):
-        res = cc.comprobar(filas, corte=corte, cache_dir=args.output_dir, usar_tor=args.tor,
-                           propios=list(lista.get("dominios") or []))
+        res = cc.comprobar(filas, corte=corte, cache_dir=args.output_dir, usar_tor=args.tor, propios=list(lista.get("dominios") or []))
     destino = os.path.join(args.output_dir, f"correos_{time.strftime('%d-%m-%Y')}")
     cc.escribir(res, destino)
     for f in res["filas"]:
@@ -1594,7 +1594,7 @@ def _cargar_recogido(carpeta: str) -> dict:
         if os.path.dirname(otra) != propia and os.path.getmtime(otra) > os.path.getmtime(ruta):
             raise ValueError(f"ya hay un informe posterior de ese dominio: {otra}")
     rec["scan_dir"] = carpeta
-    return rec
+    return pista_contrasena.quitar_si_apagada(rec)
 
 
 def _avisar_de_otra_carpeta() -> None:

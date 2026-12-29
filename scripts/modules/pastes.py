@@ -22,7 +22,7 @@ from urllib.parse import quote_plus
 
 from bs4 import BeautifulSoup
 
-from . import estado
+from . import estado, pista_contrasena
 from .menciones import _buscar_variante, _domain_variants, _extract_hits, extracto_seguro, primero_las_claves, quitar_resalte
 from .tor_utils import clearnet_session, request_with_retry, tor_session
 from .utils import get_logger, ocultar_secretos, run_parallel
@@ -91,9 +91,11 @@ def leer_gist(html: str, termino: str, nombre: str = "GitHub Gist") -> Optional[
             continue            # otro dominio que contiene el buscado, o no sale en el trozo que enseña
         extracto, clave = extracto_seguro(contenido, termino)
         fecha = b.find("relative-time")
-        hits.append({"fuente": nombre, "variante": termino, "url": GIST + enlace, "extracto": extracto,
-                     "fecha": str(fecha.get("datetime") or "")[:10] if fecha else "",
-                     "incluye_contrasena": clave, "via_tor": False})
+        hits.append(pista_contrasena.anotar(
+            {"fuente": nombre, "variante": termino, "url": GIST + enlace, "extracto": extracto,
+             "fecha": str(fecha.get("datetime") or "")[:10] if fecha else "",
+             "incluye_contrasena": clave, "via_tor": False},
+            "\n".join(td.get_text().strip("\n") for td in b.select("td.blob-code"))))        # cada celda es una línea entera
     m = _RE_TOTAL.search(texto)
     return Resultado(hits, max(len(bloques), int(re.sub(r"\D", "", m.group(1))) if m else 0), vistos)
 

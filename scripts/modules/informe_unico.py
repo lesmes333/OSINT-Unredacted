@@ -21,7 +21,7 @@ from collections import Counter
 from typing import Any, Dict, List, Tuple
 from urllib.parse import quote
 
-from . import enlaces, estado
+from . import enlaces, estado, pista_contrasena
 from .enlaces import fechas, limpio
 from .informe_bloques import md
 from .personas import enmascarar
@@ -216,9 +216,9 @@ def _titular(hoy: int, vencidas: int, total: int, fuentes: int = 1) -> str:
 
 def construir(recs: List[Dict], informes: Dict[str, Dict], fecha: str, guias: Dict, plazos, cobertura, portada: Dict = None,
               seguimiento: Dict = None, personas: List[Dict] = None, clientes: List[Dict] = None,
-              nota_personas: str = "") -> Dict:
+              nota_personas: str = "", correos: Dict = None) -> Dict:
     """Todo lo que cuentan las tres versiones. `cobertura` es la función que lee de un
-    informe qué fuentes contestaron."""
+    informe qué fuentes contestaron; `correos`, la comprobación de correos del día."""
     p, seg = portada or {}, seguimiento or {}
     acciones = [_accion(r, guias[r["tipo"]]) for r in recs]
     maquinas, vulns, fuentes = _maquinas(informes), _vulnerabilidades(informes), _fuentes(informes, cobertura)
@@ -232,7 +232,8 @@ def construir(recs: List[Dict], informes: Dict[str, Dict], fecha: str, guias: Di
     def suma(campo: str, n: int) -> Any:
         """El total de todos los dominios, o None si es cero y en alguno no se sabe."""
         return None if not n and any(x[campo] is None for x in doms) else n
-    return {"version": VERSION, "fecha": fecha, "generado": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+    pistas = pista_contrasena.recoger([informes, correos])
+    return {**({pista_contrasena.CAMPO: pistas} if pistas else {}), "version": VERSION, "fecha": fecha, "generado": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "dominios": [x["dominio"] for x in doms], "titular": _titular(len(hoy), len(vencidas), len(acciones), len(fuentes)),
             "cifras": {"acciones": len(acciones), "hoy": len(hoy), "con_retraso": len(tarde), "vencidas": len(vencidas),
                        "por_plazo": {q: sum(a["plazo"] == q for a in acciones) for q in plazos},
@@ -266,8 +267,8 @@ def tapar_correos(v: Any) -> Any:
 
 
 def _para_fuera(mod: Dict) -> Dict:
-    """El modelo sin nombres de personas y con los correos tapados."""
-    return tapar_correos({**mod, "personas": [{k: v for k, v in p.items() if k != "nombre"} for p in mod["personas"]]})
+    """El modelo sin nombres de personas ni pistas de contraseñas y con los correos tapados."""
+    return tapar_correos({**{k: v for k, v in mod.items() if k != pista_contrasena.CAMPO}, "personas": [{k: v for k, v in p.items() if k != "nombre"} for p in mod["personas"]]})
 
 
 def _recorta(t: str, n: int) -> str:
@@ -582,6 +583,9 @@ def a_html(mod: Dict, otros: str = "") -> str:
             for m in f["motivos"]) + "</td></tr>" for f in mod["fuentes"])
     gente = "".join(f"<li><b>{_e(p['nombre'] or p['correo'])}</b>{' (' + _e(p['correo']) + ')' if p['nombre'] else ''}: {_e('; '.join(p['motivos']))}</li>"
                     for p in mod["personas"])
+    claves = "".join(
+        f"<tr><td>{_e(p['cuenta'])}</td><td>{_e(p['pagina'] or 'Sin dato')}</td><td><code>{_e(p['pista'])}</code></td>"
+        f"<td>{_e(', '.join(p['fuentes']))}{' (' + _e(fechas(p['fecha'])) + ')' if p['fecha'] else ''}</td></tr>" for p in mod.get(pista_contrasena.CAMPO) or [])
     ia = json.dumps(para_ia_md(mod), ensure_ascii=False).replace("<", "\\u003c")
     faltan = c["fuentes"] - c["fuentes_ok"]
     cerradas = (f"<h3>Resueltas</h3>{_puntos([_e(x) for x in mod['resueltas']])}" if mod["resueltas"] else "") + (
@@ -602,6 +606,9 @@ def a_html(mod: Dict, otros: str = "") -> str:
            f"<ol class='pri'>{primero}</ol></section>" if hoy else "")
         + (f"<section><h2>Personas a avisar</h2><p class='i'>Sus datos aparecen publicados. El mensaje para cada una está en PERSONAS_A_AVISAR.md.</p>"
            f"<div class='nota'><ul>{gente}</ul></div></section>" if gente else "")
+        + (f"<section id='contrasenas'><h2>Contraseñas filtradas de nuestras cuentas</h2><p class='i'>{_e(pista_contrasena.CONSEJO)}</p>"
+           "<div class='tw'><table><thead><tr><th>Cuenta</th><th>Página donde se usaba</th><th>Pista de la contraseña</th><th>Dónde se ha visto</th></tr></thead>"
+           f"<tbody>{claves}</tbody></table></div></section>" if claves else "")
         + f"<section id='dominios'><h2>{'Los dominios, lado a lado' if varios else 'El dominio en cifras'}</h2>"
         + ("<p class='i'>Una misma tarea puede afectar a varios dominios, así que las columnas no se suman.</p>" if varios else "")
         + f"<div class='tw'><table><thead><tr><th></th>{''.join(f'<th class={chr(39)}num{chr(39)}>{_e(d)}</th>' for d in mod['dominios'])}</tr></thead><tbody>{doms}</tbody></table></div>"

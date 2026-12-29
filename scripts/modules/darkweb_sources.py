@@ -28,7 +28,7 @@ from urllib.parse import quote_plus, unquote_plus, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
-from . import estado, pastes
+from . import estado, pastes, pista_contrasena
 from .pastes import buscar_dominio as search_paste_sites
 from .utils import escribir_atomico, get_logger, ocultar_secretos, run_parallel, run_named_parallel
 from .tor_utils import (
@@ -470,9 +470,9 @@ def _mencion_en_leaksite(sitio: Dict, html: str, domain: str) -> Optional[Dict]:
     variante = domain if tipo == "dominio" else marca_de(domain)
     idx = _buscar_variante(html, variante)
     # El recorte puede empezar o acabar en mitad de una etiqueta.
-    contexto = re.sub(r"<[^>]*>?|^[^<]*>", " ", html[max(0, idx - 400): idx + 600])
-    contexto, clave = extracto_seguro(contexto, variante, antes=80, ancho=200)
-    return {
+    original = re.sub(r"<[^>]*>?|^[^<]*>", " ", html[max(0, idx - 400): idx + 600])
+    contexto, clave = extracto_seguro(original, variante, antes=80, ancho=200)
+    return pista_contrasena.anotar({
         "grupo":    sitio["group"],
         "onion":    sitio["onion"],
         "variante": variante,
@@ -480,7 +480,7 @@ def _mencion_en_leaksite(sitio: Dict, html: str, domain: str) -> Optional[Dict]:
         "contexto": contexto,
         "incluye_contrasena": clave,
         "fuente":   "ransomware_leaksite_direct",
-    }
+    }, "…" * (idx > 400) + original + "…" * (idx + 600 < len(html)), domain, campo="contexto")     # «…»: esa palabra puede estar cortada
 
 
 def search_ransomware_leaksite(site: Dict, domain: str, variants: List[str] = None) -> List[Dict]:
@@ -692,7 +692,7 @@ def _resultados_de_motor(html: str, name: str, url_template: str,
                 break
             vistos.add(destino)
             recorte, clave = extracto_seguro(extracto or titulo, variant, ancho=200)
-            hits.append({
+            hits.append({                               # sin pista: es el resumen del buscador, que puede cortar una palabra
                 "motor":    name,
                 "variante": variant,
                 "query":    query,
@@ -1100,8 +1100,8 @@ def search_terms_in_tor_engines(terms: List[str], max_terms: int = 5, info: Dict
         if r is None:
             return None
         # Mismo filtro que el escaneo del dominio: un resultado, no el eco de la consulta.
-        return [{"fuente": f"pivot_tor:{name}", "variante": term, "url": h["enlace"],
-                 "extracto": h["texto"], "incluye_contrasena": h["incluye_contrasena"], "via_tor": True}
+        return [pista_contrasena.heredar({"fuente": f"pivot_tor:{name}", "variante": term, "url": h["enlace"],
+                                          "extracto": h["texto"], "incluye_contrasena": h["incluye_contrasena"], "via_tor": True}, h)
                 for h in _resultados_de_motor(r.text, name, tmpl, [term], term)]
 
     tareas = [(t, eng) for t in limpios[:max_terms] for eng in TOR_SEARCH_ENGINES]

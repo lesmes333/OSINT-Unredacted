@@ -227,7 +227,7 @@ encontrarlo no demuestra que no exista.
 - Las direcciones `.onion` cambian a menudo. Se escriben en `darkweb_onions.json` (hay un `.example`). `--heal-onions` busca
   sustitutas y las deja en `darkweb_onions.suggested.json`; `--heal-onions-apply` las aplica, con copia previa.
 - `--pivot` repite la búsqueda con lo encontrado como semilla. Nunca manda credenciales.
-- **Contraseñas**: no se guardan ni se prueban. En los extractos salen tapadas.
+- **Contraseñas**: no se guardan ni se prueban. En los extractos salen tapadas. Se puede pedir [una pista de las propias](#configuración).
 
 **Telegram.** Sin configurar nada se lee la vista web de los canales públicos. Con una cuenta propia (`TELEGRAM_API_ID`,
 `TELEGRAM_API_HASH`, `TELEGRAM_PHONE` y una vez `python main.py --telegram-setup`) se lee el historial y se descubren
@@ -235,7 +235,9 @@ canales. Cada pasada lee solo lo nuevo; el historial entero se repasa cada 30 d�
 lectura: no se une a ningún canal. El fichero de sesión (`outputs/.telegram/`) da acceso total a la cuenta.
 
 **SOCRadar** (`--socradar`): activos, dark web, vulnerabilidades e incidentes de la empresa a la que va ligada la cuenta.
-Solo usa lo gratuito salvo que se añada `--socradar-credits`.
+Solo usa lo gratuito salvo que se añada `--socradar-credits`: gasta un crédito por dominio en buscar identidades
+filtradas, con un tope de `SOCRADAR_MAX_CREDITS` por ejecución. Las pasadas
+sin esa opción siguen enseñando el resultado 90 días, sin pagar; con ella se vuelve a pagar si han pasado más de 24 horas.
 
 ---
 
@@ -476,6 +478,27 @@ propósito: lo que está escrito ahí manda sobre los valores nuevos del código
 en `ajustes_locales.json`, que se suma a los catálogos generales y no se sube al repositorio. El formato está en
 [ajustes_locales.example.json](../ajustes_locales.example.json).
 
+**Una pista de las contraseñas filtradas.** De serie, toda contraseña encontrada se tapa entera. Con `"pista_contrasena": true` en
+`ajustes_locales.json`, los informes que lee Seguridad dicen además en qué página se usaba, si la fuente la da, y enseñan un trozo:
+`Ve••••••6 (9 caracteres)`. Sirve para que el dueño de la cuenta reconozca si es la suya.
+
+- **Cuánto enseña.** Las dos primeras letras y la última; con ocho caracteres, solo las dos primeras; con menos, solo la primera.
+  Nunca más de un tercio. SOCRadar ya las manda a medias (`a****z`): salen así, también sin pasar de un tercio.
+- **De quién.** Solo de cuentas propias: un correo de un dominio propio o vigilado, o la contraseña de una página de esos dominios.
+  De las demás que salgan en el mismo volcado, nunca. Si no se sabe con certeza de quién es, no hay pista.
+- **Qué formatos lee.** Una línea que sea solo `correo:contraseña`, con la dirección delante o detrás; una ficha de líneas `campo: valor` con una
+  sola cuenta y una sola contraseña; un objeto JSON con las dos cosas; la recopilación de 2021, y los registros y alarmas de SOCRadar. En una frase,
+  en una lista con la contraseña delante, en el resumen de un buscador o en un texto cortado no la hay, aunque la contraseña esté.
+- **Dónde sale.** En `INFORME.html`, el informe de cada dominio, el diario (`diario_<fecha>/`) y los de vigilancia, correos e incidente. No sale en el Excel de
+  tareas, en los ficheros para una IA, en los avisos ni en la consola. Los JSON de resultados de cada pasada sí la llevan, porque de ahí se rehacen los informes.
+- **Qué hacer con ella.** No hay que probar la contraseña entrando en la cuenta. Se pregunta al dueño si la reconoce o se mira si la
+  cambió después de la filtración. Ante la duda, se cambia.
+
+Lo que ya estaba guardado de antes no tiene pista hasta que se vuelva a buscar. Al apagar la opción deja de enseñarse en los informes nuevos, pero
+los ficheros ya escritos no cambian: hay que borrarlos a mano. En la carpeta de resultados también la guardan `.vigilancia_cache.json`, la carpeta
+`.socradar_cache/` y, si un escaneo se cortó, el `.recogido.json` de su carpeta. El programa ya no la enseña al leerlos, pero sigue escrita en ellos.
+Se pueden borrar: la siguiente pasada vuelve a preguntar. Lo pagado en SOCRadar se pierde hasta que se consulte otra vez con `--socradar-credits`.
+
 Las claves gratuitas que más aportan son Shodan, VirusTotal, AbuseIPDB, OTX, urlscan, DNSdumpster y NVD. De las de pago, la de
 HIBP (Core 1, 4,39 USD al mes con pago anual) da los correos filtrados de un dominio verificado.
 
@@ -518,7 +541,7 @@ La integración continua pasa lo mismo en Python 3.11, 3.12 y 3.14, busca secret
 | `scripts/modules/threat_intel.py`, `shodan_intel.py`, `netlas_intel.py`, `bevigil.py`, `socradar.py` | Reputación y plataformas |
 | `scripts/modules/fingerprint.py`, `cve_exploit.py`, `incibe.py` | Tecnologías y CVE |
 | `scripts/modules/exposure.py`, `darkweb_sources.py`, `menciones.py`, `pastes.py`, `telegram_web.py`, `darkweb_forums.py`, `darkweb_monitor.py`, `telegram_mtproto.py`, `pivot.py`, `ioc_extractor.py` | Exposición y dark web |
-| `scripts/modules/vigilancia.py`, `vigilancia_clases.py`, `vigilancia_ip.py`, `vigilancia_cache.py`, `vigilancia_texto.py`, `fase_vigilancia.py`, `diario.py`, `comprobar_correos.py`, `identidad.py`, `personas.py`, `rotacion.py` | Vigilancia y correos |
+| `scripts/modules/vigilancia.py`, `vigilancia_clases.py`, `vigilancia_ip.py`, `vigilancia_cache.py`, `vigilancia_texto.py`, `fase_vigilancia.py`, `diario.py`, `comprobar_correos.py`, `identidad.py`, `personas.py`, `pista_contrasena.py`, `rotacion.py` | Vigilancia y correos |
 | `scripts/modules/github_org.py`, `codigo_org.py` | Código de la organización |
 | `scripts/modules/diffing.py`, `cambios_amenazas.py`, `intel_store.py`, `entities.py` | Memoria y cambios |
 | `scripts/modules/recomendaciones.py`, `guias.py`, `cobertura_fuentes.py`, `recomendaciones_texto.py`, `hallazgos.py`, `informe_unico.py`, `enlaces.py`, `report.py`, `report_util.py`, `informe_bloques.py`, `ui.py` | Recomendaciones e informes |

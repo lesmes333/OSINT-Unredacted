@@ -49,7 +49,7 @@ import time
 from datetime import date, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import estado
+from . import estado, pista_contrasena
 from .ioc_extractor import ocultar_credenciales
 from .utils import escribir_atomico, get_logger, make_session, motivo_de_red, ocultar_secretos
 from .vigilancia import _num
@@ -80,6 +80,7 @@ _LOTE: Dict[Tuple[str, str], Tuple[float, Dict]] = {}
 _LOTE_TTL = 6 * 3600
 _LOTE_CANDADO = threading.RLock()
 _CREDITOS_LOTE = {"gastados": 0}
+_DIAS_PAGADO = 90       # lo que se pagó se sigue enseñando estos días, con la fecha en que se consultó
 
 
 # «Password: …» en el texto de una alarma, hasta la etiqueta siguiente («Type:») o el final:
@@ -119,6 +120,11 @@ def _sin_contrasenas(x, libre: bool = False):
     if isinstance(x, list):
         return [_sin_contrasenas(v, libre) for v in x]
     return _tapar_suelto(x, libre) if isinstance(x, str) else x
+
+
+def _registros_limpios(registros: List, libre: bool = False) -> List:
+    """Los registros sin contraseñas y, si está encendida, con la pista de las nuestras."""
+    return [pista_contrasena.de_registro(_sin_contrasenas(r, libre), r) for r in registros]
 
 
 def _con_consulta(res: Dict) -> Dict:
@@ -240,7 +246,7 @@ class SocRadar:
             if age > ttl_hours * 3600:
                 return None
             with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
+                data = pista_contrasena.quitar_si_apagada(json.load(fh))
             data["_cached"] = True
             return data
         except Exception:  # noqa: BLE001
@@ -469,7 +475,7 @@ class SocRadar:
         """Resultado de una sección: total REAL y los primeros registros."""
         if res["status"] != "ok":
             return res
-        return {"status": "ok", "total": res["total"], clave: _sin_contrasenas(res["registros"][:tope], clave == "findings"),
+        return {"status": "ok", "total": res["total"], clave: _registros_limpios(res["registros"][:tope], clave == "findings"),
                 "consulta": res["consulta"]}
 
     # ── 3) Dark Web Monitoring (GRATIS, ligado a la company) ───────────────────
@@ -504,7 +510,7 @@ class SocRadar:
         consulta = estado.por_cobertura(contestan, len(_MODULOS_DARK_WEB),
                                         "sin respuesta de: " + ", ".join(fallan) if fallan
                                         else "alguna sección se leyó a medias")
-        return {"status": "ok", "total": total, "findings": _sin_contrasenas(findings[:_MAX_GUARDADOS], True),
+        return {"status": "ok", "total": total, "findings": _registros_limpios(findings[:_MAX_GUARDADOS], True),
                 "por_modulo": por_modulo, "consulta": consulta}
 
     # ── 3b) Surface Web Monitoring (GRATIS) ────────────────────────────────────
@@ -548,6 +554,14 @@ class SocRadar:
             return "email"
         return "url" if "/" in target else "domain"
 
+    @staticmethod
+    def _nombre_identidad(target: str) -> str:
+        return f"identity2_{max(1, int(_num('SOCRADAR_IDENTITY_DAYS', 365)))}_{target.strip()}"
+
+    def _ya_pagadas(self, objetivos: List[str]) -> List[Dict]:
+        """Las consultas de identidades de otros días que siguen guardadas. No gasta nada."""
+        return [r for r in (self._cache_get(self._nombre_identidad(t), _DIAS_PAGADO * 24) for t in objetivos) if r]
+
     def query_identity_intelligence(self, target: str) -> Dict:
         """Credenciales/identidades filtradas. CONSUME 1 crédito. Cacheado 24h.
 
@@ -559,7 +573,7 @@ class SocRadar:
             return _con_consulta({"status": "no_api_key", "message": "Configura SOCRadar en .env"})
         target = target.strip()
         dias = max(1, int(_num("SOCRADAR_IDENTITY_DAYS", 365)))
-        nombre = f"identity2_{dias}_{target}"
+        nombre = self._nombre_identidad(target)
         cached = self._cache_get(nombre)
         if cached:
             print(f"[*] SOCRadar: Identity Intelligence ({target}) [caché, 0 créditos]")
@@ -572,8 +586,12 @@ class SocRadar:
             "log_start_date": desde, "log_end_date": hoy.isoformat()})
         if cuerpo["status"] != "ok":
             return _con_consulta({**cuerpo, "target": target})
-        data = _sin_contrasenas(cuerpo["json"].get("data") or {})
+        original = cuerpo["json"].get("data") or {}
+        data = _sin_contrasenas(original)
         filas = data.get("result") if isinstance(data, dict) else data
+        crudas = original.get("result") if isinstance(original, dict) else original
+        for f, r in zip(filas, crudas) if isinstance(filas, list) else ():
+            pista_contrasena.de_registro(f, r)
         filas = [f for f in filas or [] if isinstance(f, dict)] if isinstance(filas, list) else []
         usuarios = {str(f.get("username") or "").lower() for f in filas} - {""}
         fechas = sorted(str(f.get("log_date") or "")[:10] for f in filas if f.get("log_date"))
@@ -647,7 +665,8 @@ class SocRadar:
 
         Por defecto SOLO usa endpoints gratis (0 créditos). Si spend_credits=True,
         consulta además Identity Intelligence para los `identity_targets` indicados
-        (dominio + emails), respetando un tope de `max_credits` créditos.
+        (un crédito cada uno), respetando un tope de `max_credits` créditos. Lo que
+        ya se pagó se vuelve a enseñar sin gastar.
         """
         if not self.is_configured():
             return _con_consulta({"status": "no_api_key",
@@ -695,6 +714,10 @@ class SocRadar:
             budget = max(0, min(max_credits - gastados_antes, saldo))
             id_results, motivo = [], ""
             for tgt in identity_targets:
+                guardada = self._cache_get(self._nombre_identidad(tgt))
+                if guardada:                     # pagada hoy: no cuenta para el tope
+                    id_results.append(guardada)
+                    continue
                 if self.credits_spent >= budget:
                     motivo = f"tope de créditos de la ejecución ({max_credits}) o saldo agotado"
                     log.info(f"   [i] SOCRadar: alcanzado tope de {budget} crédito(s); "
@@ -714,9 +737,15 @@ class SocRadar:
                     log.info(f"   [i] SOCRadar: Identity Intelligence falló ({motivo}). Se omite el resto.")
                     break
             hechas = sum(1 for r in id_results if r.get("status") == "ok")
+            bien = {r.get("target") for r in id_results if r.get("status") == "ok"}
+            id_results = self._ya_pagadas([t for t in identity_targets if t.strip() not in bien]) + id_results
             out["identity_intelligence"] = {
                 "status": "ok", "results": id_results,
                 "consulta": estado.por_cobertura(hechas, len(identity_targets), motivo)}
+        elif identity_targets and (pagadas := self._ya_pagadas(identity_targets)):
+            out["identity_intelligence"] = {"status": "ok", "results": pagadas, "consulta": estado.consulta(
+                estado.OK if len(pagadas) == len(identity_targets) else estado.PARCIAL,
+                "es la última consulta pagada; en esta pasada no se han gastado créditos")}
 
         out["credits_spent"] = self.credits_spent
         out["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")

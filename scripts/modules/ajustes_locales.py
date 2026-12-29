@@ -66,3 +66,9 @@ def puertos() -> Dict[int, Tuple[str, str]]:
 def lista(clave: str) -> List[str]:
     """Una lista de palabras del fichero, sin huecos ni repetidos."""
     return list(dict.fromkeys(x.strip() for x in _seccion(clave, list) if isinstance(x, str) and x.strip()))
+
+
+@functools.lru_cache(maxsize=None)
+def interruptor(clave: str) -> bool:
+    """Una opción que solo se enciende con true. Se recuerda para avisar una vez si está mal escrita."""
+    return _seccion(clave, bool)

@@ -33,7 +33,7 @@ import urllib3
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 
-from . import estado
+from . import estado, pista_contrasena
 from .utils import get_logger
 from .tor_utils import clearnet_session, onion_valida, request_with_retry, tor_session
 from .ioc_extractor import extract_iocs
@@ -454,7 +454,7 @@ def _extract_forum_hits(html: str, terms: List[str], forum: Dict,
             if es_eco(original, term) or _es_titulo(original, term):
                 continue
             extracto, clave = extracto_seguro(texto, term, antes=120, ancho=300)
-            hits.append({
+            hits.append(pista_contrasena.anotar({
                 "foro":     forum["name"],
                 "idioma":   forum.get("lang", ""),
                 "termino":  term,
@@ -466,7 +466,7 @@ def _extract_forum_hits(html: str, terms: List[str], forum: Dict,
                 # Del extracto ya tapado: el corte del original separa la contraseña de su correo.
                 "iocs":     {k: sorted(v) for k, v in
                              extract_iocs(extracto, domain).items() if v},
-            })
+            }, texto, domain))
             n += 1
             if n >= TOPE_LECTURA:
                 break

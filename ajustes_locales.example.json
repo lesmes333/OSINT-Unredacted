@@ -7,5 +7,6 @@
   "contexto_fraude": ["cupón gratis"],
   "piezas_de_nombres": ["tienda"],
   "plantillas_de_nombres": ["tienda-{c}", "{c}-tienda"],
-  "excluir_de_tecnologias": ["fotos."]
+  "excluir_de_tecnologias": ["fotos."],
+  "pista_contrasena": false
 }

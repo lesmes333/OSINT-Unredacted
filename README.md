@@ -113,7 +113,7 @@ Certificados, DNS, archivos de la web, buscadores de máquinas, listas de vulner
 2. **No repite lo mismo cada semana.** Recuerda lo que ya sabes y te señala lo nuevo.
 3. **No da nada por arreglado de oídas.** Vuelve a mirar antes de cerrarlo.
 4. **No fuerza ninguna puerta.** Ve que está abierta y te avisa. No ataca ni prueba contraseñas.
-5. **No enseña contraseñas.** Si encuentra una, la tapa.
+5. **No enseña contraseñas.** Si encuentra una, la tapa. Si tú lo pides, deja ver una pista de las tuyas.
 6. **No se lo cuenta a nadie.** Los resultados se quedan en tu ordenador. Eso sí, para preguntar por tu dominio tiene que decírselo a los servicios que consulta.
 
 Y un aviso: ve lo que se ve desde la calle. No sustituye a una auditoría.

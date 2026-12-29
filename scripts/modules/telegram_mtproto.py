@@ -43,7 +43,7 @@ import threading
 import time
 from typing import Dict, Iterator, List, Optional
 
-from . import estado
+from . import estado, pista_contrasena
 from .ioc_extractor import ocultar_credenciales, recortar_tapado
 from .utils import escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
 from .vigilancia import _num
@@ -847,7 +847,7 @@ async def _search_scan(domain: str, terms: Optional[List[str]] = None,
                 url = (f"https://t.me/{uname}/{msg.id}" if uname
                        else f"https://t.me/c/{getattr(entity, 'id', '')}/{msg.id}")
                 fecha = msg.date.date().isoformat() if getattr(msg, "date", None) else ""
-                result["hits"].append({
+                result["hits"].append(pista_contrasena.anotar({
                     "fuente":   f"telegram/{uname or canal}",
                     "canal":    uname or canal,
                     "variante": matched,
@@ -858,7 +858,7 @@ async def _search_scan(domain: str, terms: Optional[List[str]] = None,
                     "incluye_contrasena": clave,
                     "iocs":     _extract_iocs(extracto if modo_lista else texto, domain),
                     "via_tor":  False,
-                })
+                }, texto, domain))
                 hits_canal[clave_canal] = hits_canal.get(clave_canal, 0) + 1
             return encontrados
 

@@ -209,6 +209,36 @@ class TestSocradar(ConCarpeta):
                 c.run_all(spend_credits=True, identity_targets=[dominio, "a@" + dominio], max_credits=2)
         self.assertEqual(len(pagadas), 2)
 
+    @callado
+    def test_lo_pagado_no_cuenta_para_el_tope_y_se_ensena_otros_dias(self):
+        pagadas = []
+
+        def pedir(metodo, url, **kw):
+            pagadas.append(kw["params"]["query"])
+            return Resp({"is_success": True, "data": {"result": [{"username": "ana"}]}})
+
+        def pasada(dominio, tope, gastar=True):
+            c = self.cliente(ApiSocradar())
+            c.session_creditos = mock.Mock(request=pedir)
+            r = c.run_all(spend_credits=gastar, identity_targets=[dominio], max_credits=tope)
+            return (r.get("identity_intelligence") or {}).get("results")
+
+        with mock.patch.object(sr.SocRadar, "get_license_overview",
+                               lambda s: {"status": "ok", "credits": {"identity_intelligence": 50}}):
+            self.assertIsNone(pasada("ejemplo.com", 1, gastar=False))       # nunca se pagó: no se inventa nada
+            self.assertEqual(len(pasada("ejemplo.com", 1)), 1)
+            self.assertEqual(len(pasada("ejemplo.com", 0)), 1)              # guardada: sale aunque no quede tope
+            self.assertEqual(pasada("ejemplo.org", 1), [])                  # el tope del lote ya está gastado
+            fichero = os.path.join(self.dir, next(f for f in os.listdir(self.dir) if "identity" in f))
+            hace_dias = time.time() - 5 * 86400
+            os.utime(fichero, (hace_dias, hace_dias))
+            self.assertEqual(len(pasada("ejemplo.com", 0)), 1)              # hoy no se puede pagar: sale lo de hace cinco días
+            for dias, sale in ((40, True), (91, False)):
+                t = time.time() - dias * 86400
+                os.utime(fichero, (t, t))
+                self.assertEqual(bool(pasada("ejemplo.com", 1, gastar=False)), sale, dias)
+        self.assertEqual(pagadas, ["ejemplo.com"])
+
 
 # ============================================================
 # GitHub: nombres de la organización

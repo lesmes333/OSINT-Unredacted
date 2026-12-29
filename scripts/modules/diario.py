@@ -34,7 +34,7 @@ import requests
 
 from .ioc_extractor import ocultar_credenciales
 from .utils import escribir_atomico, get_logger, motivo_de_red
-from . import avisos, cambios_amenazas, diffing, estado, vigilancia
+from . import avisos, cambios_amenazas, diffing, estado, pista_contrasena, vigilancia
 
 log = get_logger()
 
@@ -271,6 +271,7 @@ def ejecutar(dominios: List[str], output_dir: str, lista: Dict = None, usar_tor:
     intel.db) se graba hasta tener las novedades escritas: si la pasada muere antes, la
     siguiente las vuelve a sacar."""
     from . import darkweb_sources as ds
+    pista_contrasena.registrar(dominios)
     t0 = time.time()
     run_ts = time.strftime("%Y-%m-%d %H:%M:%S")
     hoy = run_ts[:10]

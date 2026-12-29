@@ -5,7 +5,7 @@ from typing import Dict, List
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 
-from . import estado
+from . import estado, pista_contrasena
 from .utils import ocultar_secretos, run_parallel
 from .tor_utils import clearnet_session as _tu_clearnet_session, request_with_retry
 from .ioc_extractor import extract_iocs, ocultar_credenciales
@@ -154,7 +154,7 @@ def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = TOPE_
                 extracto, clave = sanear(msg["text"], [domain], ancho=400, centro=matched)
                 iocs = {k: sorted(v) for k, v in extract_iocs(msg["text"], domain).items()
                         if v and k != "credenciales"}
-                channel_hits.append({
+                channel_hits.append(pista_contrasena.anotar({
                     "fuente":   f"telegram/{channel}",
                     "canal":    channel,
                     "variante": matched,
@@ -165,7 +165,7 @@ def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = TOPE_
                     "incluye_contrasena": clave,
                     "iocs":     iocs,
                     "via_tor":  False,
-                })
+                }, msg["text"], domain))
         return primero_las_claves(channel_hits, max_msgs_per_channel)
 
     for _, result in run_parallel(_check_channel, channels,

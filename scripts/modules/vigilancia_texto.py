@@ -2,7 +2,7 @@
 import re
 from typing import Dict, List, Tuple
 
-from . import estado
+from . import estado, pista_contrasena
 from .vigilancia_ip import texto_ja3
 from .vigilancia_clases import CLASES, clase_de
 
@@ -112,10 +112,12 @@ def a_markdown(resultado: Dict, titulo: str = "Vigilancia e incidentes", breve: 
         t = ["| Término | Grado | Fuente | Fecha | Incluye contraseña | Dónde | Extracto |", "|---|---|---|---|---|---|---|"]
         for h in filas:
             nota = f" _({_md(h['nota'])})_" if h.get("nota") else ""
+            if pista := pista_contrasena.en_md(h):
+                nota += f" **{pista}**"
             t.append(f"| `{_md(h['termino'])}`{' **NUEVA**' if h.get('nueva') else ''} | {h.get('grado', '')} | {_md(h['fuente'])} | "
                      f"{_md(h.get('fecha')) or 's/f'} | {'sí' if h.get('incluye_contrasena') else 'no'} | {_md(donde(h))} | "
                      f"{_md(h.get('extracto', '')[:220])}{nota} |")
-        return t
+        return t + (["", pista_contrasena.CONSEJO] if any(map(pista_contrasena.de, filas)) else [])
 
     def _grupos(filas):
         t = ["| Término | Fuente | Veces | Nuevas | Ejemplo |", "|---|---|---|---|---|"]
@@ -198,7 +200,9 @@ def a_html(resultado: Dict, titulo: str = "🎯 Vigilancia e incidentes", breve:
 
     def _tabla(filas: List[Dict]) -> str:
         cuerpo = ""
+        consejo = f"<p class='muted'>{e(pista_contrasena.CONSEJO)}</p>" if any(map(pista_contrasena.de, filas)) else ""
         for h in filas:
+            pista = pista_contrasena.en_texto(h)
             sitio = donde(h)
             sitio = (f"<a href='{e(sitio)}' rel='noreferrer noopener'>{e(sitio[:70])}</a>"
                      if sitio.startswith("https://") and not h.get("incluye_contrasena") else f"<code>{e(sitio[:90])}</code>")
@@ -209,9 +213,10 @@ def a_html(resultado: Dict, titulo: str = "🎯 Vigilancia e incidentes", breve:
                        f"{'<br><span class=muted>vista desde ' + e(str(h.get('primera_vez'))[:10]) + '</span>' if h.get('primera_vez') else ''}</td>"
                        f"<td>{'<b>sí</b>' if h.get('incluye_contrasena') else 'no'}</td><td>{sitio}</td>"
                        f"<td>{e(h.get('extracto', '')[:260])}"
-                       f"{'<br><span class=muted>' + e(h['nota']) + '</span>' if h.get('nota') else ''}</td></tr>")
+                       f"{'<br><span class=muted>' + e(h['nota']) + '</span>' if h.get('nota') else ''}"
+                       f"{'<br><b>' + e(pista) + '</b>' if pista else ''}</td></tr>")
         return ("<div class='tablewrap'><table><thead><tr><th>Término</th><th>Grado</th><th>Fuente</th><th>Fecha</th>"
-                "<th>Incluye contraseña</th><th>Dónde</th><th>Extracto</th></tr></thead><tbody>" + cuerpo + "</tbody></table></div>")
+                "<th>Incluye contraseña</th><th>Dónde</th><th>Extracto</th></tr></thead><tbody>" + cuerpo + "</tbody></table></div>" + consejo)
 
     out = [f"<section id='vigilancia'><h2>{e(titulo)}</h2>",
            "<div class='help'>Búsqueda de la <b>lista de vigilancia</b> (términos, correos, usuarios, IP, huellas y dominios "

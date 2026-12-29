@@ -216,6 +216,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool, red: bool 
     # Comprobación de correos del mismo día (`--emails-file`), si se hizo: da una
     # recomendación propia y la lista de clientes a avisar.
     de_lista: List[Dict] = []
+    cc: Dict = {}
     ruta_cc = os.path.join(outputs, f"correos_{fecha}", "comprobacion_correos.json")
     if os.path.isfile(ruta_cc):
         try:
@@ -270,7 +271,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool, red: bool 
     mod, excel = None, os.path.join(destino, excel_tareas.nombre(fecha))
     try:
         mod = informe_unico.construir(recs, informes, fecha, rec.GUIAS, rec.PLAZOS, rec.cobertura, portada=portada, seguimiento=seg,
-                                      personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion))
+                                      personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion), correos=cc)
         programas = [a["objeto"].rpartition(" ")[0] for a in mod["acciones"] if a["tipo"] == "software_vulnerable"]
         cache = versiones.refrescar(programas, outputs) if red and programas else versiones.leer(outputs)
         os.makedirs(destino, mode=0o700, exist_ok=True)
@@ -290,7 +291,7 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool, red: bool 
         # Con --destino es una prueba: va dentro de esa carpeta y no se toca el enlace al último.
         rutas += informe_unico.escribir(
             mod or informe_unico.construir(recs, informes, fecha, rec.GUIAS, rec.PLAZOS, rec.cobertura, portada=portada, seguimiento=seg,
-                                           personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion)),
+                                           personas=lista_personas, clientes=clientes, nota_personas=rec.sin_personas(comprobacion), correos=cc),
             outputs, os.path.join(outputs, f"informe_{fecha}") if confirmar else os.path.join(destino, "informe"),
             ultimo=confirmar and _es_el_ultimo(pasadas, fecha))
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:

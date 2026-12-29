@@ -33,14 +33,14 @@ import json
 import os
 import re
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from urllib.parse import quote
 
 import requests
 
 from .utils import celda_csv, escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
-from . import estado, rotacion, vigilancia as vig
+from . import estado, pista_contrasena, rotacion, vigilancia as vig
 from .ioc_extractor import RE_CORREO
 from .personas import espera_429
 
@@ -422,18 +422,21 @@ def fuente_leakcheck(correos: List[str], cache: vig.Cache, tope: int,
     return out, sin
 
 
-def _comb_correo(c: str) -> int:
+def _comb_correo(c: str) -> Any:
+    """Cuántos pares hay con ese correo; con la pista encendida, {n, pista_contrasena}."""
     r = _pedir_429(lambda: requests.get(COMB, params={"query": c, "start": 0, "limit": 100},
                                         headers={"User-Agent": vig.UA}, timeout=20), 5, 20)
     lineas = _json(r).get("lines")
     if not isinstance(lineas, list):
         raise _SinRespuesta("respuesta con un formato inesperado")
-    n = sum(1 for linea in lineas if str(linea).lower().startswith((c + ":", c + ";")))
+    suyas = [str(linea) for linea in lineas if str(linea).lower().startswith((c + ":", c + ";"))]
+    n = len(suyas)
     if not n and len(lineas) >= 100:
         # Cien líneas parecidas de otras personas y ninguna suya: la nuestra pudo
         # quedar fuera del recorte.
         raise _SinRespuesta("demasiados resultados parecidos: no se puede descartar", cuenta=False)
-    return n
+    pistas = pista_contrasena.de_pares(c, suyas)
+    return {"n": n, pista_contrasena.CAMPO: pistas} if pistas else n
 
 
 def fuente_comb(correos: List[str], cache: vig.Cache, tope: int,
@@ -442,9 +445,13 @@ def fuente_comb(correos: List[str], cache: vig.Cache, tope: int,
     antiguas. El servicio devuelve líneas parecidas de OTRAS personas: se
     descartan en el acto y de la nuestra solo se anota que existe."""
     datos, sin = _recorrer("comb", correos, cache, tope, _comb_correo, 1.0, nota)
-    return {c: [_hallazgo("credencial_publicada", "Recopilación pública de 2021", "2021-02",
-                          f"{n} par(es) correo:contraseña con este correo", True, como=COMO["comb"])] if n else []
-            for c, n in datos.items()}, sin
+    out: Dict[str, List[Dict]] = {}
+    for c, d in datos.items():
+        n = d.get("n") if isinstance(d, dict) else d
+        out[c] = [pista_contrasena.heredar(
+            _hallazgo("credencial_publicada", "Recopilación pública de 2021", "2021-02",
+                      f"{n} par(es) correo:contraseña con este correo", True, como=COMO["comb"]), d, c)] if n else []
+    return out, sin
 
 
 def _hibp_get(ruta: str, params: Dict = None):
@@ -620,6 +627,7 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
               usar_tor: bool = True, dark_web: bool = True, tope: int = None, propios: List[str] = None) -> Dict:
     """Comprueba cada correo en todas las fuentes. Devuelve
     {"filas": [...], "cobertura": [...], "sin_comprobar": {fuente: [correos]}}."""
+    pista_contrasena.registrar(propios)
     tope = tope or int(vig._num("CORREOS_MAX", 60))
     correos = [f["correo"] for f in filas]
     cache = vig.Cache(cache_dir)
@@ -672,9 +680,9 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
         for h in r["coincidencias"]:
             if not h.get("verificado"):
                 # No cuenta como hallazgo, pero tampoco se pierde: alguien tiene que leerla.
-                pistas.setdefault(h["termino"].lower(), []).append(
+                pistas.setdefault(h["termino"].lower(), []).append(pista_contrasena.heredar(
                     {"fuente": h["fuente"], "fecha": h.get("fecha", ""), "donde": vig.donde(h),
-                     "extracto": h.get("extracto", "")[:200], "nota": h.get("nota", "")})
+                     "extracto": h.get("extracto", "")[:200], "nota": h.get("nota", "")}, h, h["termino"]))
                 continue
             if not h.get("incluye_contrasena") and (h.get("capa") != "intelx" or h["fuente"] in ("intelx:web", "intelx:dns")):
                 # Un correo sin contraseña al lado es una mención (una firma, un contacto, una
@@ -689,12 +697,12 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
                              "mención sin credenciales: hay que leerla, puede ser un contacto o una lista filtrada"})
                 continue
             tipo = "credencial_publicada" if h.get("incluye_contrasena") else "brecha"
-            por_correo.setdefault(h["termino"].lower(), []).append(
+            por_correo.setdefault(h["termino"].lower(), []).append(pista_contrasena.heredar(
                 _hallazgo(tipo, vig.donde(h) if h.get("incluye_contrasena") else h["fuente"], h.get("fecha", ""),
                           h.get("extracto", "")[:200], h.get("incluye_contrasena"), h.get("grado", "C"),
                           prueba="" if h.get("incluye_contrasena") else h.get("url", ""),
                           como="Búsqueda literal del correo; el texto recuperado lo contiene."
-                               + (" No se enlaza: el sitio publica contraseñas." if h.get("incluye_contrasena") else "")))
+                               + (" No se enlaza: el sitio publica contraseñas." if h.get("incluye_contrasena") else "")), h, h["termino"]))
         cache.volcar()
 
     # Los cortes de estos servicios duran minutos: los pendientes se reintentan una
@@ -773,6 +781,11 @@ def _texto_sin_comprobar(res: Dict, f: Dict) -> str:
     return ", ".join(n + (f" ({motivos[n]})" if motivos.get(n) else "") for n in f.get("sin_comprobar_en") or [])
 
 
+def _pista_md(h: Dict) -> str:
+    t = pista_contrasena.en_md(h)
+    return f". **{t}**" if t else ""
+
+
 def a_markdown(res: Dict) -> str:
     corte = res.get("corte")
     out = ["# Comprobación de correos", "",
@@ -810,13 +823,15 @@ def a_markdown(res: Dict) -> str:
                 prueba = f"[ver en la fuente]({h['prueba']})" if str(h.get("prueba", "")).startswith("http") else "no se enlaza"
                 out.append(f"| {NOMBRE_TIPO[h['tipo']]} | {h['fuente']} | {h.get('fecha') or 's/f'} | "
                            f"{h.get('respecto_al_corte') or '—'} | {_que_clave(h)} | "
-                           f"{h.get('grado', '')} | {str(h.get('detalle', '')).replace('|', '/')} | {prueba} |")
+                           f"{h.get('grado', '')} | {str(h.get('detalle', '')).replace('|', '/')}{_pista_md(h)} | {prueba} |")
             out.append("")
         if f.get("pistas"):
             out += ["Pistas sin verificar (no cuentan como hallazgo; hay que leerlas):", ""]
             out += [f"- {p['fuente']} · {p.get('fecha') or 's/f'} · {p.get('donde', '')} — «{p.get('extracto', '')}»"
-                    + (f" ({p['nota']})" if p.get("nota") else "") for p in f["pistas"][:15]]
+                    + (f" ({p['nota']})" if p.get("nota") else "") + _pista_md(p) for p in f["pistas"][:15]]
             out.append("")
+        if any(map(pista_contrasena.de, f["hallazgos"] + f.get("pistas", []))):
+            out += [f"> {pista_contrasena.CONSEJO}", ""]
         if f.get("sin_comprobar_en"):
             out += [f"Sin comprobar: {_texto_sin_comprobar(res, f)}.", ""]
     if res.get("cobertura"):
@@ -881,6 +896,10 @@ def a_html(res: Dict) -> str:
     """El mismo informe con enlaces: cada hallazgo lleva su prueba."""
     from html import escape as e
     corte = res.get("corte")
+
+    def _pista(h: Dict) -> str:
+        t = pista_contrasena.en_texto(h)
+        return f"<br><b>{e(t)}</b>" if t else ""
     css = ("body{font:14px/1.5 system-ui,sans-serif;max-width:1150px;margin:24px auto;padding:0 16px;color:#1c2128}"
            "table{border-collapse:collapse;width:100%;margin:10px 0 22px}th,td{border:1px solid #d0d7de;padding:6px 9px;"
            "text-align:left;vertical-align:top}th{background:#f6f8fa}h2{margin-top:34px;border-bottom:1px solid #d0d7de}"
@@ -915,7 +934,7 @@ def a_html(res: Dict) -> str:
                           if str(h.get("prueba", "")).startswith("http") else "")
                 out.append(f"<tr><td>{e(NOMBRE_TIPO[h['tipo']])}</td><td>{e(h['fuente'])}</td><td>{e(h.get('fecha') or 's/f')}</td>"
                            f"<td>{e(h.get('respecto_al_corte') or '—')}</td><td>{_que_clave(h)}</td>"
-                           f"<td>{e(h.get('grado', ''))}</td><td>{enlace}{e(str(h.get('detalle', '')))}"
+                           f"<td>{e(h.get('grado', ''))}</td><td>{enlace}{e(str(h.get('detalle', '')))}{_pista(h)}"
                            f"<br><span class='mu'>{e(h.get('como', ''))}</span></td></tr>")
             out.append("</table>")
         else:
@@ -926,7 +945,9 @@ def a_html(res: Dict) -> str:
                 f"<li>{e(p['fuente'])} · {e(p.get('fecha') or 's/f')} · "
                 + (f"<a href='{e(p['donde'])}' target='_blank' rel='noreferrer noopener'>{e(p['donde'][:80])}</a>"
                    if str(p.get("donde", "")).startswith("http") else e(p.get("donde", "")))
-                + f" — «{e(p.get('extracto', ''))}» <span class='mu'>{e(p.get('nota', ''))}</span></li>" for p in f["pistas"][:15]) + "</ul>")
+                + f" — «{e(p.get('extracto', ''))}» <span class='mu'>{e(p.get('nota', ''))}</span>{_pista(p)}</li>" for p in f["pistas"][:15]) + "</ul>")
+        if any(map(pista_contrasena.de, f["hallazgos"] + f.get("pistas", []))):
+            out.append(f"<p class='mu'>{e(pista_contrasena.CONSEJO)}</p>")
         if f.get("sin_comprobar_en"):
             out.append(f"<p class='mu'>Sin comprobar: {e(_texto_sin_comprobar(res, f))}.</p>")
     if res.get("cobertura"):

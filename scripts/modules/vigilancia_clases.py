@@ -253,10 +253,10 @@ def separar_revisadas(hits: List[Dict], reglas: List[Dict]) -> Tuple[List[Dict],
 
 
 def _dedup(hits: List[Dict]) -> List[Dict]:
-    """Una por identificador; si dos lo comparten, la que lleva contraseña."""
+    """Una por identificador; si dos lo comparten, la que lleva contraseña y, si las dos, la que da una pista."""
     por_id: Dict[str, Dict] = {}
     for h in hits:
         ya = por_id.get(h["id"])
-        if ya is None or h.get("incluye_contrasena") and not ya.get("incluye_contrasena"):
+        if ya is None or (bool(h.get("incluye_contrasena")), "pista_contrasena" in h) > (bool(ya.get("incluye_contrasena")), "pista_contrasena" in ya):
             por_id[h["id"]] = h
     return list(por_id.values())

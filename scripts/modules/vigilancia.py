@@ -47,7 +47,7 @@ from urllib.parse import quote_plus
 
 import requests
 
-from . import estado, pastes
+from . import estado, pastes, pista_contrasena
 from .ioc_extractor import (
     CLAVE_OCULTA, RE_CORREO, TEXTO_OCULTO, _clave_suelta, _sin_disfraz, extract_iocs, ocultar_credenciales,
 )
@@ -373,7 +373,8 @@ def _iocs_del_extracto(h: Dict) -> Dict:
 
 
 def _hit(termino: Dict, capa: str, fuente: str, texto: str, propios: List[str], url: str = "",
-         fecha: str = "", verificado: bool = True, nota: str = "", iocs: Dict = None) -> Dict:
+         fecha: str = "", verificado: bool = True, nota: str = "", iocs: Dict = None, de: Dict = None) -> Dict:
+    """Una coincidencia. `de`: el resultado del que sale `texto`, si ya venía tapado."""
     extracto, clave = sanear(texto, propios + [termino["valor"]], centro=termino["valor"])
     h = {"termino": termino["valor"], "tipo": termino["tipo"], "capa": capa, "fuente": fuente,
          "url": url, "fecha": (fecha or "")[:10], "extracto": extracto,
@@ -383,7 +384,7 @@ def _hit(termino: Dict, capa: str, fuente: str, texto: str, propios: List[str], 
     h["id"] = huella(h)
     if capa == "intelx" and h["fecha"]:
         h["id_previo"] = huella({**h, "fecha": ""})     # con el que se guardó antes de contar la fecha
-    return h
+    return pista_contrasena.heredar(h, de) if de else pista_contrasena.anotar(h, texto)
 
 
 def _estado(fuente: str, buscados: List[str], pendientes: List[str] = None, estado_: str = "ok",
@@ -461,7 +462,7 @@ def fuente_buscadores_onion(items: List[Dict], propios: List[str], ctx: Dict) ->
         r = request_with_retry(ts, url, timeout=15, retries=1, accept_status=(200,))
         if r is None or _protegida(r.text):
             return None
-        return [_hit(item, "buscadores_onion", f"tor_search:{name}", h["texto"], propios, url=h["enlace"])
+        return [_hit(item, "buscadores_onion", f"tor_search:{name}", h["texto"], propios, url=h["enlace"], de=h)
                 for h in ds._resultados_de_motor(r.text, name, tmpl, [item["valor"]], consulta)
                 if not es_eco(h["texto"], item["valor"])]
 
@@ -557,8 +558,8 @@ def fuente_foros(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List
             cortado = True
         elif es_eco(extracto, valor):
             return None
-        return {"extracto": ocultar_credenciales(extracto)[0], "url": h.get("url", ""), "cortado": cortado,
-                "iocs": _iocs_del_extracto(h)}
+        return pista_contrasena.heredar({"extracto": ocultar_credenciales(extracto)[0], "url": h.get("url", ""),
+                                         "cortado": cortado, "iocs": _iocs_del_extracto(h)}, h)
 
     def _atender(foro):
         """Un hilo dedicado a UN foro: uno lento solo gasta su propio tiempo."""
@@ -621,7 +622,7 @@ def fuente_foros(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List
                          "el extracto está recortado y no llega a la mención: abrir la página" if h.get("cortado") else ""]
                 hits.append(_hit(item, "foros", f"foro:{f['name']}", h.get("extracto", ""), propios, url=h.get("url", ""),
                                  verificado=not eco and not h.get("cortado"), nota="; ".join(n for n in notas if n),
-                                 iocs=_iocs_del_extracto(h)))
+                                 iocs=_iocs_del_extracto(h), de=h))
     # Un término cuenta como buscado cuando han contestado TODOS los foros vivos.
     buscados = [i["valor"] for i in items if all((f["name"], i["valor"]) in hechas for f in vivos)]
     pendientes = [i["valor"] for i in items if i["valor"] not in buscados]
@@ -666,7 +667,7 @@ def fuente_pastes(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
         if res.total > res.vistos:
             recortados.append(item["valor"])
         return [_hit(item, "pastes", f"paste:{sitio[0]}", h.get("extracto", ""), propios, url=h.get("url", ""),
-                     fecha=h.get("fecha", "")) for h in res.hits]
+                     fecha=h.get("fecha", ""), de=h) for h in res.hits]
 
     hits, hechos, contestadas = [], set(), 0
     recortados: List[str] = []
@@ -751,9 +752,10 @@ def fuente_github(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
         crudo["total"], crudo["incompleto"] = int(d.get("total_count") or 0), bool(d.get("incomplete_results"))
         for it in d.get("items") or []:
             frag = " … ".join(m.get("fragment", "") for m in it.get("text_matches") or [])
-            crudo["codigo"].append({"repo": (it.get("repository") or {}).get("full_name", ""),
-                                    "ruta": it.get("path", ""), "url": it.get("html_url", ""),
-                                    "texto": ocultar_credenciales(frag[:1500])[0]})
+            crudo["codigo"].append(pista_contrasena.anotar(
+                {"repo": (it.get("repository") or {}).get("full_name", ""), "ruta": it.get("path", ""),
+                 "url": it.get("html_url", ""), "texto": ocultar_credenciales(frag[:1500])[0]},
+                pista_contrasena.fragmento(frag[:1500]), campo="texto"))
         crudo["leidos"] = len(crudo["codigo"])
         if item["tipo"] in ("termino", "usuario"):
             r2 = _pedir_con_paciencia("https://api.github.com/search/repositories", headers=cab,
@@ -781,7 +783,7 @@ def fuente_github(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
                 continue        # nuestro propio código no es una fuga
             if aparece(c.get("texto", ""), t):
                 hits.append(_hit(item, "github", "github:código", c["texto"], propios, url=c.get("url", ""),
-                                 nota=f"{c.get('repo')}:{c.get('ruta')}"))
+                                 nota=f"{c.get('repo')}:{c.get('ruta')}", de=c))
         for c in crudo.get("repos") or []:
             if org and c.get("repo", "").lower().startswith(org + "/"):
                 continue
@@ -1264,7 +1266,7 @@ def fuente_telegram(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[L
                     item = por_valor.get(str(h.get("variante", "")).lower())
                     if item:
                         hits.append(_hit(item, "telegram", h.get("fuente", "telegram"), h.get("extracto", ""), propios,
-                                         url=h.get("url", ""), fecha=h.get("fecha", ""), iocs=_iocs_del_extracto(h)))
+                                         url=h.get("url", ""), fecha=h.get("fecha", ""), iocs=_iocs_del_extracto(h), de=h))
                 for n in res.get("nombres_coincidentes") or []:
                     item = por_valor.get(str(n.get("termino", "")).lower())
                     if item:
@@ -1471,6 +1473,7 @@ def buscar(items: List[Dict], propios: List[str] = None, usar_tor: bool = True, 
                      "urlscan": int(_num("VIGILANCIA_URLSCAN_MAX", 40)),
                      "hudson": int(_num("VIGILANCIA_HUDSON_MAX", 25))}}
     propios = list(propios or [])
+    pista_contrasena.registrar(propios)
     hits: List[Dict] = []
     cobertura: List[Dict] = []
     nombres = [n for n in (fuentes or list(FUENTES)) if FUENTES.get(n) is not None] if items else []
@@ -1627,7 +1630,7 @@ def ultimo_resultado(output_dir: str, fecha: str = None) -> Dict:
             with open(os.path.join(carpeta, n), encoding="utf-8") as fh:
                 r = json.load(fh)
             if isinstance(r, dict) and r.get("status") == "ok":
-                return r
+                return pista_contrasena.quitar_si_apagada(r)
         except (OSError, ValueError):
             continue
     return {}
@@ -1671,7 +1674,7 @@ def fusionar(previo: Dict, parcial: Dict, fuentes: List[str], items: List[Dict],
     ya = {h["id"] for h in parcial.get("coincidencias") or []} | {h["id"] for h in parcial.get("revisadas") or []}
     viejas = [dict(h) for h in previo.get("coincidencias") or [] if _vale(h) and h.get("id") not in ya]
     viejas, apartadas = separar_revisadas(aplicar_contexto(viejas, contexto), reglas)
-    hits = _dedup(exigir_contexto(list(parcial.get("coincidencias") or []) + viejas, items, propios))
+    hits = pista_contrasena.quitar_si_apagada(_dedup(exigir_contexto(list(parcial.get("coincidencias") or []) + viejas, items, propios)))
     for h in hits:
         h["clase"] = clase_de(h, propios, contexto)
     cobertura, vistas = [], set()
@@ -1684,12 +1687,13 @@ def fusionar(previo: Dict, parcial: Dict, fuentes: List[str], items: List[Dict],
     orden = list(FUENTES)
     cobertura.sort(key=lambda c: orden.index(c["clave"]) if c.get("clave") in orden else len(orden))
     out = dict(parcial)
-    revisadas = _dedup(list(parcial.get("revisadas") or []) + [h for h in previo.get("revisadas") or [] if _vale(h)] + apartadas)
+    revisadas = pista_contrasena.quitar_si_apagada(
+        _dedup(list(parcial.get("revisadas") or []) + [h for h in previo.get("revisadas") or [] if _vale(h)] + apartadas))
     out.update({"coincidencias": hits, "cobertura": cobertura, "resumen": graduar(hits), "revisadas": revisadas,
                 "consulta": consulta_global(cobertura),
                 "parcial": {"fuentes": list(fuentes), "sobre": previo.get("fecha", "")}})
     if not (parcial.get("pivot") or {}).get("semillas") and previo.get("pivot"):
-        del_pivot = [dict(h) for h in previo["pivot"].get("coincidencias") or []]
+        del_pivot = pista_contrasena.quitar_si_apagada([dict(h) for h in previo["pivot"].get("coincidencias") or []])
         out["pivot"] = {**previo["pivot"], "coincidencias": separar_revisadas(aplicar_contexto(del_pivot, contexto), reglas)[0]}
     return out
 

@@ -5,6 +5,7 @@ from typing import Dict, List, Tuple
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from . import pista_contrasena
 from .ioc_extractor import CLAVE_OCULTA, ocultar_credenciales, recortar_tapado
 
 
@@ -333,14 +334,14 @@ def _extract_hits(html: str, variants: List[str], fuente: str,
                 continue
             vistos.add(id(el))
             extracto, clave = extracto_seguro(text, variant)
-            hits.append({
+            hits.append(pista_contrasena.anotar({
                 "fuente":   fuente,
                 "variante": variant,
                 "url":      url,
                 "extracto": extracto,
                 "incluye_contrasena": clave,
                 "via_tor":  via_tor,
-            })
+            }, text))
             if len(hits) >= TOPE_LECTURA:
                 return primero_las_claves(hits)
     return primero_las_claves(hits)

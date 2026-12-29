@@ -35,7 +35,7 @@ sys.path.insert(0, RAIZ)
 if __name__ == "__main__":       # antes de importar lo demás: varios módulos leen el entorno al cargarse
     from scripts.modules.arranque import preparar
     preparar()
-from scripts.modules import comprobar_correos as cc, estado, hallazgos, personas as mod_personas, vigilancia as vig  # noqa: E402
+from scripts.modules import comprobar_correos as cc, estado, hallazgos, personas as mod_personas, pista_contrasena, vigilancia as vig  # noqa: E402
 from scripts.modules.informe_bloques import md  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402
 
@@ -113,6 +113,11 @@ def _lugar(h: Dict) -> object:
     return E("abrir", d) if d.startswith("http") and not h.get("incluye_contrasena") else d
 
 
+def _con_pista(texto: str, h: Dict) -> str:
+    pista = pista_contrasena.en_texto(h)
+    return f"{texto}. {pista}" if pista else texto
+
+
 def bloques(datos: Dict) -> List:
     v, c = datos.get("vigilancia") or {}, datos.get("correos") or {}
     b: List = [("h1", f"Informe del incidente — {v.get('nombre') or 'lista de vigilancia'}"),
@@ -123,6 +128,9 @@ def bloques(datos: Dict) -> List:
                      "se ha probado contra ningún sistema.")]
     if v.get("contexto"):
         b += [("h2", "Contexto"), ("p", v["contexto"])]
+
+    if pista_contrasena.recoger([v, c]):
+        b.append(("p", pista_contrasena.CONSEJO))
 
     # ---------- 1. Resumen ----------
     hits = list(v.get("coincidencias") or [])
@@ -185,12 +193,12 @@ def bloques(datos: Dict) -> List:
             orden = sorted(f["hallazgos"], key=lambda h: (cc.GRAVEDAD[h["tipo"]], h.get("fecha") or "9999"))
             b.append(("tabla", ["Qué", "Fuente", "Fecha", "Respecto al corte", "Incluye contraseña", "Grado", "Detalle", "Prueba"],
                       [[cc.NOMBRE_TIPO[h["tipo"]], h["fuente"], h.get("fecha") or "sin fecha", h.get("respecto_al_corte") or "—",
-                        "sí" if h["incluye_contrasena"] else "no", h.get("grado", ""), h.get("detalle", ""),
+                        "sí" if h["incluye_contrasena"] else "no", h.get("grado", ""), _con_pista(h.get("detalle", ""), h),
                         E("ver en la fuente", h["prueba"]) if str(h.get("prueba", "")).startswith("http") else "no se enlaza"]
                        for h in orden]))
             if f.get("pistas"):
                 b.append(("ul", [f"Pista sin verificar — {p['fuente']} · {p.get('fecha') or 'sin fecha'} · "
-                                 f"{p.get('nota', '')}: «{p.get('extracto', '')[:160]}»" for p in f["pistas"][:8]]))
+                                 + _con_pista(f"{p.get('nota', '')}: «{p.get('extracto', '')[:160]}»", p) for p in f["pistas"][:8]]))
         fuentes_usadas = {h["fuente"] for f in mal for h in f["hallazgos"]}
         como = {"Hudson Rock": cc.COMO["hudson"], "LeakCheck": cc.COMO["leakcheck"], "XposedOrNot": cc.COMO["xon"],
                 "Recopilación pública de 2021": cc.COMO["comb"], "Have I Been Pwned": cc.COMO["hibp"]}
@@ -221,7 +229,7 @@ def bloques(datos: Dict) -> List:
             b.append(("tabla", ["Elemento", "Grado", "Fuente", "Fecha", "Vista por primera vez", "Incluye contraseña", "Dónde", "Extracto"],
                       [[h["termino"], h.get("grado", "?"), h["fuente"], h.get("fecha") or "sin fecha",
                         str(h.get("primera_vez") or "")[:10] or "—", "sí" if h.get("incluye_contrasena") else "no", _lugar(h),
-                        h.get("extracto", "")[:260]] for h in sorted(propias, key=lambda h: (h.get("grado", "Z"), h["termino"]))]))
+                        _con_pista(h.get("extracto", "")[:260], h)] for h in sorted(propias, key=lambda h: (h.get("grado", "Z"), h["termino"]))]))
         else:
             b.append(("p", "Ninguna coincidencia verificada de los términos, correos, alias ni dominios vigilados."))
         citas = [h for h in buenas if h.get("tipo") in ("ip", "ja3")]
