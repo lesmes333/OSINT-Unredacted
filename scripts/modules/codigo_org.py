@@ -70,7 +70,7 @@ REPOS_NAME = ".codigo_org_repos.json"        # lo leído de cada repositorio, co
 HISTORIAL_NAME = ".codigo_historial.json"
 MAX_FICHERO = 1_500_000
 # Sube cuando cambia lo que se extrae: obliga a releer los repositorios sin cambios.
-VERSION_ANALISIS = 6
+VERSION_ANALISIS = 7
 MAX_DIAS = 7                                 # a partir de aquí la lectura se avisa como antigua
 _CANDADO = threading.RLock()
 
@@ -114,12 +114,13 @@ _RE_CONEXION = re.compile(r"(?i)\b(?:server|data source|host|hostname|addr|addre
 
 # (tipo, expresión). El grupo capturado, si lo hay, es el valor: se usa solo para
 # descartar marcadores de ejemplo y se tira.
+_RE_CLAVE_GOOGLE = re.compile(r"\b(AIza[0-9A-Za-z_-]{35})\b")
 _SECRETOS = [
     ("clave privada", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
     ("clave privada con contraseña", re.compile(r"-----BEGIN ENCRYPTED PRIVATE KEY-----")),  # privado:permitir
     ("clave privada PGP", re.compile(r"-----BEGIN PGP PRIVATE KEY BLOCK-----")),  # privado:permitir
     ("clave de AWS", re.compile(r"\b(AKIA[0-9A-Z]{16})\b")),
-    ("clave de API de Google", re.compile(r"\b(AIza[0-9A-Za-z_-]{35})\b")),
+    ("clave de API de Google", _RE_CLAVE_GOOGLE),
     ("token de GitHub", re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b")),  # privado:permitir
     ("token de Slack", re.compile(r"\b(xox[baprs]-[A-Za-z0-9-]{10,})\b")),
     ("clave de Stripe (producción)", re.compile(r"\b(sk_live_[0-9a-zA-Z]{20,})\b")),
@@ -173,6 +174,7 @@ _RE_SIN_COMILLAS = re.compile(r"\.(?:ya?ml|env|properties|ini|cfg|conf|sh|toml)$
 _RE_NOMBRE_DE_SECRETO = re.compile(
     r"^[a-z]+(?:[-_.][a-z0-9]+)+$|"
     r"^(?=(?:[A-Z0-9]*_){2}|.*(?:PASS|PWD|SECRET|KEY|TOKEN|CLAVE))[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
+_RE_GESTOR = re.compile(r"secrets?_?manager|key_vault|\bvault_")
 _RE_ALIAS_YAML = re.compile(r"^\*[\w.-]+$")
 _RE_HABLA_DE_SECRETOS = re.compile(r"(?i)pass|pwd|secret|key|token|clave|cred|auth")
 # Reglas de validación («required|min:8», «trim|min_length[8]», «^(?=.*\d).{8,}$») y clases de PHP («App\\Models\\Token2»).
@@ -386,7 +388,11 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
             # tokenSecret: "DB_PASSWORD_1" nombra dónde está la clave, no es la clave.
             if generico and m.start() and texto[m.start() - 1].isalnum() and _RE_NOMBRE_DE_SECRETO.match(valor):
                 continue
-            if generico and (_RE_DIRECCION.match(valor) or _RE_VALIDACION.match(valor)):
+            # En un Terraform que lee de un gestor de secretos, «bd-principal-1» es cómo se llama allí la clave.
+            if generico and bajo.endswith(".tf") and _RE_NOMBRE_DE_SECRETO.match(valor) and _RE_GESTOR.search(texto):
+                continue
+            # La clave de Google ya sale con su tipo, aunque su nombre esté en la línea de arriba.
+            if generico and (_RE_DIRECCION.match(valor) or _RE_VALIDACION.match(valor) or _RE_CLAVE_GOOGLE.fullmatch(valor)):
                 continue
             # Una contraseña real lleva cifras o símbolos; «Contraseña» o
             # «UserPassword» son texto, no secretos.

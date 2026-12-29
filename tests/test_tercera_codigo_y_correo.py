@@ -54,6 +54,17 @@ class TestSecretos(unittest.TestCase):
             with self.subTest(ruta, texto=texto):
                 self.assertEqual(secretos(ruta, texto + "\n"), [(EN_CLARO, "media")])
 
+    def test_el_nombre_con_el_que_se_guarda_no_es_la_clave(self):
+        tunel = 'tuneles = {\n  psk_secret = "vpn-sede-1"\n}\n'
+        gestor = 'data "google_secret_manager_secret_version" "psk" {\n  secret = each.value.psk_secret\n}\n'
+        self.assertEqual(secretos("a.tf", tunel + gestor), [])
+        self.assertEqual(secretos("a.tf", tunel), [(EN_CLARO, "media")])                 # sin gestor, es la clave
+        self.assertEqual(secretos("a.tf", f'password = "{C}"\n' + gestor), [(EN_CLARO, "media")])
+
+    def test_una_clave_de_google_en_dos_lineas_es_una(self):
+        clave = "AI" + "za" + "Ab3" * 11 + "Zz"
+        self.assertEqual([t for t, _ in secretos("a.js", f'const googleApiKey =\n    "{clave}";\n')], ["clave de API de Google"])
+
     def test_direccion_sin_usuario(self):
         self.assertEqual(secretos("a.py", 'URL = "redis://:' + 'Secreta99x@redis.ejemplo.com:6379/0"'), [("URL con credenciales", "alta")])
         for clave in ("password", "changeme", "${REDIS_PASSWORD}", "{{ clave }}", "%s", "REDIS_PASS", "[YOUR-PASSWORD]", "contraseña"):

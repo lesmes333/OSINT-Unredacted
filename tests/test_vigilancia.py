@@ -272,7 +272,22 @@ class TestIntelx(SinEsperas):
             e["t"] -= 86400
         sin_cuota, _e, _p = self._correr(uno, cache=cache, codigo=402, topes={"intelx_resultados": 2})
         self.assertEqual(len(sin_cuota), 5)                                         # ni el día que no contesta
-        self.assertEqual(sorted(dia(reg(5), tope=9)[0]), ["5"])          # respuesta entera: lo que falta ya no está
+        entera, _e = dia(reg(5), tope=9)            # respuesta entera: IntelX ha quitado los demás, pero lo robado sigue robado
+        self.assertEqual(sorted(entera), ["1", "2", "3", "4", "5"])
+        self.assertIn("IntelX ya no lo enseña", entera["1"]["nota"])
+        self.assertNotIn("previa", entera["5"])
+        self.assertNotIn("ya no lo enseña", dia(reg(1, 5), tope=9)[0]["1"]["nota"])                     # y si vuelve, vuelve
+        for r in cache.datos["intelx_visto|ejemplo.com"]["v"]:
+            r["visto"] = "2020-01-01"
+        self.assertEqual(sorted(dia(reg(5), tope=9)[0]), ["5"])                                         # ni para siempre
+
+    def test_una_web_o_un_paste_retirados_no_se_conservan(self):
+        cache, uno = vig.Cache(), [item("ejemplo.com", "dominio")]
+        reg = [{"name": "a.txt", "date": "2026-01-01", "bucket": "pastes", "media": 1, "systemid": "1"}]
+        self.assertEqual(len(self._correr(uno, cache=cache, registros=reg)[0]), 1)
+        for e in cache.datos.values():
+            e["t"] -= 86400
+        self.assertEqual(self._correr(uno, cache=cache)[0], [])
 
     def test_todavia_no_hay_no_es_no_hay(self):
         reg = [{"name": "x.txt", "bucket": "leaks.logs", "systemid": "1"}]

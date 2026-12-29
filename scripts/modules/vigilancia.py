@@ -980,19 +980,24 @@ def _orden_intelx(items: List[Dict], propios: List[str], cache: "Cache") -> List
 
 def _intelx_ya_vistos(cache: "Cache", dominio: str, registros: List[Dict], entera: bool,
                       grabar: bool = True) -> List[Dict]:
-    """Registros de un dominio propio vistos otros días que hoy no caben en la respuesta.
+    """Registros de un dominio propio vistos otros días que hoy no salen en la respuesta.
 
     IntelX solo enseña los más recientes: cuando la respuesta llega recortada, un fichero de
     contraseñas antiguo deja de salir porque lo empujan otros nuevos, no porque ya no exista.
     Igual si la búsqueda se quedó a medias o hoy no se ha podido hacer (`grabar` falso). Si la
-    respuesta llega entera, lo que falta sí ha desaparecido y no se conserva."""
+    respuesta llega entera, IntelX ha quitado lo que falta: de los volcados se conserva un año, porque
+    que ya no se enseñe el fichero no devuelve las contraseñas robadas."""
     def _clave(r):
         return (r.get("nombre"), r.get("cubo"), r.get("fecha"))
     hoy = time.strftime("%Y-%m-%d")
     actuales = {_clave(r) for r in registros}
-    guardados = cache.ultimo("intelx_visto", dominio)[1] if not entera else None
+    guardados = cache.ultimo("intelx_visto", dominio)[1]
     guardados = guardados if isinstance(guardados, list) else []
     faltan = [r for r in guardados if isinstance(r, dict) and _clave(r) not in actuales]
+    if entera:
+        hace_un_ano = time.strftime("%Y-%m-%d", time.localtime(time.time() - 365 * 86400))
+        faltan = [{**r, "retirado": True} for r in faltan
+                  if _medio_intelx(r.get("cubo", "")) == "volcado" and str(r.get("visto") or "") >= hace_un_ano]
     if grabar:
         cache.guardar("intelx_visto", dominio, ([{**r, "visto": hoy} for r in registros] + faltan)[:3000])
     return faltan
@@ -1070,7 +1075,8 @@ def fuente_intelx(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
             texto = f"{medio}: {rec.get('nombre')} ({rec.get('cubo')})"
             nota = "" if ok else "IntelX dice que el contenido lo menciona; no se ha podido leer"
             if rec.get("visto"):
-                nota = "; ".join(x for x in (nota, f"visto el {rec['visto']}; hoy no cabe en la respuesta de IntelX") if x)
+                nota = "; ".join(x for x in (nota, f"visto el {rec['visto']}; " + (
+                    "IntelX ya no lo enseña" if rec.get("retirado") else "hoy no cabe en la respuesta de IntelX")) if x)
             if fecha_previa:
                 nota = "; ".join(x for x in (nota, f"sin volver a comprobar desde el {fecha_previa}") if x)
             h = _hit(item, "intelx", f"intelx:{medio}", texto if ok else f"{texto} {t}", propios,
@@ -1082,7 +1088,7 @@ def fuente_intelx(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
             hits.append(h)
     detalle = _aviso_recorte(recortados, f"se leen los {limite} más recientes")
     if de_antes:
-        detalle += ("Se conservan los de otros días que hoy ya no caben en la respuesta: "
+        detalle += ("Se conservan los de otros días que hoy ya no salen en la respuesta: "
                     + ", ".join(f"{t} ({n})" for t, n in de_antes.items()) + ". ")
     if conservados:
         detalle += ("De lo que hoy no se ha podido consultar se conserva lo último que se supo: "
