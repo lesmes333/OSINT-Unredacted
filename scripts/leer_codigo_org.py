@@ -32,16 +32,7 @@ import time
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
-
-def _cargar_env(ruta: str) -> None:
-    try:
-        with open(ruta, encoding="utf-8") as fh:
-            for linea in fh:
-                if "=" in linea and not linea.lstrip().startswith("#"):
-                    k, v = linea.strip().split("=", 1)
-                    os.environ.setdefault(k, v.split(" #")[0].strip().strip('"'))
-    except OSError:
-        pass
+from scripts.modules.arranque import preparar as _cargar_env  # noqa: E402
 
 
 def main() -> int:
@@ -58,26 +49,30 @@ def main() -> int:
     args = ap.parse_args()
     os.chdir(RAIZ)
     _cargar_env(os.path.join(RAIZ, ".env"))
+    from scripts.modules.argumentos import PeticionIncorrecta, _dominios_env, _leer_lista, leer_dominio, separar_dominios
     from scripts.modules.codigo_org import MAX_FICHERO, CodigoOrg, dominios_sin_vigilar, frescura
     from scripts.modules.utils import ocultar_secretos
 
     def _nombres(texto: str) -> list:
         return [x.strip() for x in texto.replace(";", ",").split(",") if x.strip()]
 
-    dominios = [d.lower() for d in _nombres(args.dominios)]
     try:
-        with open(os.path.join(RAIZ, "targets.txt"), encoding="utf-8") as fh:
-            objetivos = [x.strip().lower() for x in fh if x.strip() and not x.startswith("#")]
-    except OSError:
-        objetivos = []
-    if not dominios:
-        dominios = sorted({*objetivos, *(d.lower() for d in _nombres(os.getenv("DOMINIOS_PROPIOS", "")))})
+        objetivos, malos = separar_dominios(_leer_lista(os.path.join(RAIZ, "targets.txt")))
+    except PeticionIncorrecta as e:
+        print(f"[!] {e}")
+        return 1
+    dominios, malos_pedidos = separar_dominios(map(leer_dominio, _nombres(args.dominios)))
+    for origen, ds in (("targets.txt", malos), ("--dominios", malos_pedidos)):
+        if ds:
+            print(f"[!] {origen}: esto no es un dominio y no se busca: {', '.join(ds)}")
+    if not _nombres(args.dominios):          # si se pidieron y están mal, no se cambian por otros
+        dominios = sorted({*objetivos, *_dominios_env("DOMINIOS_PROPIOS")})
     lector = CodigoOrg()
     if not lector.enabled():
         print("[!] Faltan GITHUB_TOKEN y GITHUB_ORG en el .env")
         return 1
     if not dominios:
-        print("[!] Indica los dominios con --dominios o en targets.txt")
+        print("[!] No hay ningún dominio válido que buscar. Indícalo con --dominios o en targets.txt")
         return 1
     if args.olvidar:
         lector.olvidar(_nombres(args.olvidar))

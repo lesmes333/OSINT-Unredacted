@@ -53,7 +53,8 @@ _SIN_ELEMENTOS = 25             # líneas de evidencia que se pasan al detalle c
 
 
 _LLANO = ((r"\bCRITICAL\b", "crítica"), (r"\bHIGH\b", "alta"), (r"\bMEDIUM\b", "media"), (r"\bLOW\b", "baja"), (r"\bhosts\b", "sitios"),
-          (r"\bhost\b", "sitio"), (r"(\d+) CVE, el peor (\w+)", r"\1 fallos conocidos, el peor de gravedad \2"), (r"`", ""),
+          (r"\bhost\b", "sitio"), (r"\b1 CVE, el peor (\w+)", r"1 fallo conocido, de gravedad \1"),
+          (r"(\d+) CVE, el peor (\w+)", r"\1 fallos conocidos, el peor de gravedad \2"), (r"`", ""),
           (r"(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}):\d{2}(?: UTC)?", r"\3/\2/\1 \4 UTC"), (r" nombre\(s\)", " nombres"),
           (r"(?<![\w/-])(\d{2})-(\d{2})-(\d{4})(?![\w/-])", r"\1/\2/\3"))
 
@@ -104,11 +105,34 @@ def _por_sitio(nombres: List[str], hosts: Dict[str, Dict]) -> List[Tuple[str, st
     grupos: Dict[str, Dict] = {}
     for h in nombres:
         a = hosts.get(h) or {}
-        ips = a.get("ips") or ["sin dirección"]
+        ips = a.get("ips") or ["sin dirección" if h in hosts else "no comprobado hoy"]
         for ip in ([f"CDN {_sitio(a)}".strip()] if a.get("tras_cdn") or a.get("servicio_cloud") == "CloudFront" else ips):
             g = grupos.setdefault(ip, {"sitio": _sitio(a), "nombres": set()})
             g["nombres"].add(h)
     return [(ip, g["sitio"], sorted(g["nombres"])) for ip, g in sorted(grupos.items(), key=lambda x: (-len(x[1]["nombres"]), x[0]))]
+
+
+def _de_entonces(r: Dict) -> Dict[str, Dict]:
+    """Dónde estaba cada nombre de la tarea cuando se vio, para los que hoy no salen en el inventario."""
+    out = {h: {"ips": [c["ip"]]} for h, c in (r.get("certificado") or {}).items() if c.get("ip")}
+    for ip, hs in (r.get("maquinas") or {}).items():
+        for h in hs:
+            out.setdefault(h, {"ips": []})["ips"].append(ip)
+    if r["tipo"] == "cert_por_caducar":
+        # Cada nombre, con las de su dominio: las de uno no son las máquinas del otro.
+        for e in r.get("evidencia") or []:
+            if m := re.match(r"Está en \d+ IP\(s\) de ([^:]+): (.+)", str(e)):
+                out = {**{h: {"ips": [m.group(2)]} for h in r.get("hosts") or [] if f".{h}".endswith(f".{m.group(1)}")}, **out}
+    return out
+
+
+def _sin_comprobar(seg: Dict) -> Tuple[str, str]:
+    """(aviso para la tarea, aviso para cada fila) de lo que hoy no se ha podido volver a mirar."""
+    if seg.get("sin_comprobar_desde"):
+        t = f"Visto el {fechas(seg['sin_comprobar_desde'][:10])}; hoy no se ha vuelto a comprobar."
+        return t, t
+    parte = seg.get("en_parte_sin_comprobar_desde")
+    return (f"Una parte no se comprueba desde el {fechas(parte[:10])}." if parte else ""), ""
 
 
 def _plural(n: int, uno: str, muchos: str) -> str:
@@ -273,8 +297,10 @@ def alojamientos(filas: List[Dict]) -> List[Dict]:
     return sorted(out.values(), key=lambda g: (-len(g["nombres"]), g["ip"]))
 
 
-def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Dict = None, cache_versiones: Dict = None) -> Dict:
-    """Las tareas de los dos equipos, cada una con su detalle. `mod`: lo de informe_unico.construir."""
+def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Dict = None, cache_versiones: Dict = None,
+              apartados: Dict[str, str] = None) -> Dict:
+    """Las tareas de los dos equipos, cada una con su detalle. `mod`: lo de informe_unico.construir.
+    `apartados`: los nombres del DNS que alguien ya decidió no tocar, con su motivo."""
     hosts, por_clave = _hosts(informes), {r["clave"]: r for r in recs}
     # Certificados en vigor con la clave en el código: no hay que volver a instalarlos en ningún sitio.
     expuestos = {}
@@ -295,14 +321,16 @@ def construir(mod: Dict, recs: List[Dict], informes: Dict[str, Dict], codigo: Di
             hacer = f"Subir {a['objeto']} a la {version}. {hacer}"
         elif a["tipo"] == "software_vulnerable":
             hacer = f"Subir {a['objeto']} a una versión con soporte. {hacer}"
-        filas = detalle(a, r, hosts, codigo or {})
+        filas = detalle(a, r, {**_de_entonces(r), **hosts}, codigo or {})
         seg = r.get("seguimiento") or {}
-        tareas.append({**a, "corta": corta, "hacer": hacer, "prioridad": PRIORIDAD[a["plazo"]], "limite": seg.get("limite") or "",
+        aviso, en_fila = _sin_comprobar(seg)
+        a["que_pasa"] = f"{a['que_pasa']} {aviso}".strip()
+        tareas.append({**a, "corta": corta, "hacer": hacer, "prioridad": PRIORIDAD[a["plazo"]], "limite": seg.get("limite") or "", "sin_comprobar": en_fila,
                        "detalle": [[_dominio_de(f[0], a, mod["dominios"]), *f] for f in filas]})
     return {"fecha": mod["fecha"], "dominios": mod["dominios"], "tareas": tareas,
             "de_otros": sum(a["equipo"] not in EQUIPOS for a in mod["acciones"]),
             "vulnerabilidades": mod.get("vulnerabilidades") or [], "sin_comprobar": mod.get("sin_comprobar") or [],
-            "dns": nombres_dns(informes, expuestos),
+            "dns": [{**f, "apartado": (apartados or {}).get(f["host"], "")} for f in nombres_dns(informes, expuestos)],
             "codigo_leido": str((codigo or {}).get("fecha") or "")[:10]}
 
 
@@ -446,7 +474,7 @@ def libro(d: Dict):
     filas, primera = [], {}
     for t in tareas:
         primera[t["n"]] = len(filas)
-        filas += [[t["n"], t["prioridad"], t["equipo"], t["corta"], dom or "Todos", *f, "" if f[-1] == DATO else "Pendiente", ""] for dom, *f in t["detalle"]]
+        filas += [[t["n"], t["prioridad"], t["equipo"], t["corta"], dom or "Todos", *f, "" if f[-1] == DATO else "Pendiente", t["sin_comprobar"]] for dom, *f in t["detalle"]]
     _, r1 = _hoja(wb, "Detalle", f"Detalle: todo lo que hay que tocar ({len(filas)} filas)",
                   "Una fila por máquina, nombre o fichero. El número es el de la tarea. Con el filtro de Tarea o de Dominio se saca la lista "
                   "de una sola cosa para pegarla en un tique.",
@@ -527,7 +555,7 @@ def _hojas_dns(wb, filas: List[Dict], e: Dict) -> None:
           [("Qué hacer", 20), ("Nombre", 38), ("Dominio", 13), ("Por qué", 56), ("Antes de tocarlo", 44), ("Apunta a", 26), ("Dónde está alojado", 30), ("Entorno", 16),
            ("Cómo responde hoy", 30), ("¿Está en el código?", 44), ("Estado", 12), ("Quién lo hace", 18), ("Comentario", 34)],
           [[f["limpieza"], f["host"], f["dominio"], _llano(f["frase"]), _llano(f["antes"]), f["cname"] or "\n".join(f["ip"].split()) or "Sin dirección", f["alojado"] or "Sin identificar",
-            f["entorno"], f["web"], _llano(f["declarado"]), "Pendiente", "", ""] for f in quitar], e, estado_en=11, prioridad_en=1)
+            f["entorno"], f["web"], _llano(f["declarado"]), "No aplica" if f.get("apartado") else "Pendiente", "", _llano(f.get("apartado") or "")] for f in quitar], e, estado_en=11, prioridad_en=1)
 
     sitios = alojamientos(filas)
     _hoja(wb, "Alojamiento", f"Dónde está alojado cada nombre ({len(sitios)} sitios)",
@@ -598,7 +626,8 @@ def _resumen(ws, d: Dict, sitio: Dict[int, Tuple[str, int]], e: Dict) -> None:
         migrados = sum(f["codigo"] == "MIGRADO" for f in d["dns"])
         if migrados:
             fila += 1
-            _poner(ws, fila, 1, f"Otros {migrados} nombres ya redirigen al dominio nuevo: se podrán borrar al acabar la migración.", font=e["nota"])
+            _poner(ws, fila, 1, ("Otro nombre ya redirige" if migrados == 1 else f"Otros {migrados} nombres ya redirigen")
+                   + f" al dominio nuevo: se podrá{'' if migrados == 1 else 'n'} borrar al acabar la migración.", font=e["nota"])
     leido = fechas(d["codigo_leido"])
     notas = [("Sistemas y Desarrollo", "La lista de trabajo de cada equipo. Se puede cambiar el estado, el responsable y el comentario."),
              ("Detalle", "Cada máquina, nombre o fichero que hay que tocar, uno por fila."),
@@ -606,7 +635,8 @@ def _resumen(ws, d: Dict, sitio: Dict[int, Tuple[str, int]], e: Dict) -> None:
                 ("Alojamiento", "Cada máquina, balanceador o servicio y los nombres que tiene."),
                 ("Mapa DNS", "Todos los nombres, con dónde está cada uno, cómo responde y su certificado."),
                 ("Certificados", "Qué certificados hay, cuándo caducan y dónde están.")] if d["dns"] else []),
-             ("Vulnerabilidades", "Los fallos de los programas que hay que actualizar y a qué versión subir."),
+             *([("Vulnerabilidades", "Los fallos de los programas que hay que actualizar y a qué versión subir.")]
+               if "Vulnerabilidades" in ws.parent.sheetnames else []),
              ("Paso a paso", "Cómo comprobar, arreglar y dar por hecha cada tarea."),
              ("Prioridad", "Crítica: hoy. Alta: esta semana. Media: este mes. Baja: cuando se pueda."),
              ("Lo que se escribe aquí", "Se queda en este fichero. El siguiente escaneo crea un Excel nuevo con lo que siga sin arreglar.")]

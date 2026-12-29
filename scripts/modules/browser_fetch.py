@@ -48,6 +48,7 @@ from queue import Queue
 from typing import Optional
 
 from .utils import get_logger, motivo_de_red
+from .vigilancia import _num
 
 log = get_logger()
 
@@ -56,10 +57,10 @@ TOR_SOCKS = os.getenv("TOR_SOCKS", "socks5://127.0.0.1:9050")
 
 # Umbral de RAM disponible (MB) por debajo del cual NO se lanza el navegador.
 # Firefox headless ronda 300-500 MB; dejamos margen porque no hay swap.
-MIN_RAM_MB = int(os.getenv("BROWSER_MIN_RAM_MB", "700"))
+MIN_RAM_MB = int(_num("BROWSER_MIN_RAM_MB", 700))
 
 # Tiempo máximo por página (segundos). Configurable por entorno.
-DEFAULT_PAGE_TIMEOUT = float(os.getenv("BROWSER_PAGE_TIMEOUT", "30"))
+DEFAULT_PAGE_TIMEOUT = _num("BROWSER_PAGE_TIMEOUT", 30)
 
 # Recursos que se descartan para ahorrar RAM y ancho de banda.
 _BLOCKED_RESOURCES = {"image", "media", "font", "stylesheet"}

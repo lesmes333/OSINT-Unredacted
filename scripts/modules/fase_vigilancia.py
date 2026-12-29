@@ -38,11 +38,12 @@ def _lista_vigilancia(args):
     lista = vigilancia.cargar(args.vigilancia)
     if args.vigilancia and vigilancia.vacia(lista):
         # Se ha pedido esta lista: seguir sin ella dejaría sin mirar justo lo pedido.
-        raise PeticionIncorrecta(f"Lista de vigilancia: {lista.get('ilegible') or args.vigilancia + ' no existe o está vacía'}")
+        motivo = lista.get("ilegible") or args.vigilancia + (" no tiene ningún elemento que se pueda buscar" if lista else " no existe")
+        raise PeticionIncorrecta("Lista de vigilancia: " + "; ".join([motivo] + [_limpio(d) for d in lista.get("descartados") or []]))
     if lista.get("ilegible"):
         ui.warn(f"La lista de vigilancia NO se usa, no se puede leer: {_limpio(lista['ilegible'])}")
     for d in lista.get("descartados") or []:
-        ui.warn(f"Lista de vigilancia: elemento descartado por formato → {_limpio(d)}")
+        ui.warn(f"Lista de vigilancia, no se busca → {_limpio(d)}")
     return lista
 
 
@@ -185,7 +186,8 @@ def run_solo_vigilancia(args) -> int:
     from . import vigilancia
     if vigilancia.vacia(lista):
         if not lista.get("ilegible"):
-            ui.warn("No hay lista de vigilancia. Copia vigilancia.example.json a vigilancia.json y rellénala.")
+            ui.warn(f"{vigilancia.ruta_lista(args.vigilancia)} no tiene ningún elemento que se pueda buscar." if lista else
+                    "No hay lista de vigilancia. Copia vigilancia.example.json a vigilancia.json y rellénala.")
         return 2
     fuentes = previo = None
     if args.fuentes or args.reintentar:

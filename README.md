@@ -48,7 +48,7 @@ python main.py -d ejemplo.com -y
 
 Cambia `ejemplo.com` por tu dominio. Al acabar, abre `outputs/ULTIMO_INFORME.html`: una sola página con todos tus dominios juntos.
 
-¿Prefieres preguntárselo a una IA? Dale `PARA_LA_IA.md`, que está al lado. Va con los correos tapados.
+¿Prefieres preguntárselo a una IA? Dale `PARA_LA_IA.md`, que está en `outputs/informe_<fecha>/`. Va con los correos tapados.
 
 No hace falta ninguna clave. Con [las gratuitas](.env.example) encuentra más cosas. En Windows, [instálalo a mano](docs/GUIA.md#instalación).
 
@@ -65,10 +65,10 @@ python main.py -d ejemplo.com -y
 ```
 
 **¿Por dónde podrían entrar?**<br>
-Programas sin actualizar, y cuáles de sus fallos se están usando ahora mismo en ataques. Necesita Docker.
+Programas sin actualizar, y cuáles de sus fallos se están usando ahora mismo en ataques. La orden de arriba ya lo mira; para verlo entero hace falta Docker. Si no lo quieres:
 
 ```bash
-python main.py -d ejemplo.com -y --fingerprint
+python main.py -d ejemplo.com -y --no-fingerprint
 ```
 
 **¿Se habla de nosotros donde no se debe?**<br>

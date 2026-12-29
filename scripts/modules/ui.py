@@ -433,7 +433,10 @@ def table_dns_hygiene(h: Dict, limit: int = 12):
     if zona.get("disponible"):
         _linea(_C("  ↳ zona: ", "dim"),
                f"{_n(zona.get('en_zona'))} nombres, {len(_l(zona.get('zona_no_resuelve')))} no resuelven, "
-                                        f"{len(_l(zona.get('fuera_de_zona_vivos')))} vivos fuera de la zona")
+               + (f"{len(_l(zona.get('zona_sin_comprobar')))} sin comprobar, " if _l(zona.get("zona_sin_comprobar")) else "")
+               + f"{len(_l(zona.get('fuera_de_zona_vivos')))} vivos fuera de la zona")
+    elif zona.get("ilegible"):
+        _linea(_C(f"  ↳ la zona DNS no se pudo leer: {_s(zona['ilegible'])}", "yellow"))
     else:
         _linea(_C("  ↳ sin zona DNS (dns_zones/<dominio>.json)", "dim"))
     propias = _dd(ac.get("inventariar"))

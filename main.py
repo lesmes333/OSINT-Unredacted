@@ -25,18 +25,14 @@ import sys
 import threading
 import time
 
-from dotenv import load_dotenv
+from scripts.modules import arranque
 
+arranque.preparar()      # antes que los demás: varios leen el entorno al importarse
 from scripts.modules import estado, tiempos, ui
-from scripts.modules.utils import (escribir_atomico, get_logger, is_valid_domain, leer_dominio, run_named_parallel, setup_logging)
-
-_previas = set(os.environ)
-load_dotenv()
-# «NETLAS_MAX_PAGES=» sin valor en el .env es lo mismo que no ponerla; vacía, rompía al leer el número.
-for _vacia in [k for k, v in os.environ.items() if k not in _previas and not v.strip()]:
-    del os.environ[_vacia]
+from scripts.modules.utils import escribir_atomico, get_logger, is_valid_domain, leer_dominio, run_named_parallel, setup_logging
 from scripts.modules.argumentos import (  # noqa: F401 (también se usan desde aquí)
-    PeticionIncorrecta, _entero, _limpio, _motivo, collect_domains, decide_phase, parse_args,
+    PeticionIncorrecta, _dominios_env, _entero, _leer_lista, _limpio, _motivo, _pedidos, avisar_sin_efecto,
+    collect_domains, decide_phase, dominios_o_targets, ficheros_pedidos, parse_args, separar_dominios,
 )
 from scripts.modules.fase_vigilancia import (  # noqa: F401 (también se usan desde aquí)
     _VigilanciaEnMarcha, _lista_vigilancia, _pintar_vigilancia, _registrar_vigilancia, _sin_tiempo,
@@ -116,11 +112,6 @@ def _medida(nombre: str, dominio: str, fase: str, fn):
             raise
 
 
-def _dominios_env(nombre: str) -> list:
-    """Dominios válidos de una variable de .env, separados por comas."""
-    return [d for d in map(leer_dominio, os.getenv(nombre, "").replace(";", ",").split(",")) if is_valid_domain(d)]
-
-
 def _es_de(nombre, dominio: str) -> bool:
     """¿Es el dominio o un subdominio suyo? Con un simple endswith, «miejemplo.com»
     pasaría por ser de «ejemplo.com»."""
@@ -130,15 +121,6 @@ def _es_de(nombre, dominio: str) -> bool:
 
 def _correos_env() -> list:
     return [e.strip() for e in os.getenv("MONITOR_EMAILS", "").replace(";", ",").split(",") if e.strip()]
-
-
-def _leer_lista(ruta: str) -> list:
-    """Dominios de un fichero, uno por línea. [] si no se puede leer."""
-    try:
-        with open(ruta, encoding="utf-8-sig") as fh:
-            return [leer_dominio(l.split("#", 1)[0]) for l in fh if l.split("#", 1)[0].strip()]
-    except (OSError, UnicodeDecodeError):
-        return []
 
 
 class _AlRecorrer:
@@ -160,6 +142,20 @@ class _AlRecorrer:
 ESPERA_DOMINIOS_INICIO, ESPERA_DOMINIOS_FINAL = 45, 180
 
 
+def _habituales(args) -> list:
+    """Los dominios de targets.txt, de -d y de -f, que cuentan como propios aunque hoy no se escaneen."""
+    try:
+        validos, malos = separar_dominios([*map(leer_dominio, _pedidos(args)[0]),
+                                           *(d for f in ["targets.txt", *ficheros_pedidos(args)] for d in _leer_lista(f))])
+    except PeticionIncorrecta as e:
+        ui.warn(f"{_limpio(e)}. Sus dominios no se tratan hoy como propios.")
+        return []
+    malos = [m for m in malos if m not in getattr(args, "invalidos", [])]        # esos ya se han dicho
+    if malos:
+        ui.warn(f"Dominios propios (targets.txt, -d o -f): esto no es un dominio y no se usa: {_limpio(', '.join(malos))}")
+    return validos
+
+
 class Lote:
     """Lo que comparten todos los dominios de una ejecución."""
 
@@ -170,8 +166,7 @@ class Lote:
         self.avisos: list = []
         self.incompletas: list = []
         self.vigilancia = None           # _VigilanciaEnMarcha, si hay lista
-        self.vigilados = sorted({d for d in [*self.dominios, *_leer_lista("targets.txt"),
-                                             *(_leer_lista(args.file) if args.file else [])] if is_valid_domain(d)})
+        self.vigilados = sorted({*self.dominios, *_habituales(args)})
         # Dominios secundarios que se miran por encima. Apagado si no se configura.
         self.ligeros = set(_dominios_env("DOMINIOS_LIGEROS"))
         # Otros dominios de la organización: los del mismo lote, los de DOMINIOS_PROPIOS
@@ -197,6 +192,13 @@ class Lote:
             from scripts.modules.exposure import DominiosPrimero
             self._por_dominio = DominiosPrimero(self.dominios)
         return self._por_dominio
+
+    def faltan_dominios(self) -> bool:
+        try:
+            return bool(self.por_dominio.pendientes())
+        except Exception as e:  # noqa: BLE001 (lo ya recogido se informa igual)
+            self.decir_una_vez(f"Consultas por dominio: {_limpio(e)}")
+            return False
 
     def preguntar_dominios(self, espera: float) -> None:
         """Consultas por dominio de las fuentes que comparten cuota con los correos."""
@@ -474,7 +476,7 @@ def _fase_descubrimiento(rec: dict, args, lote: Lote):
     infra = load_known_infra(args.infra)
     if infra:
         dr["infra_conocida"] = infra.summary()
-    return discovery, {"zone": zone, "infra": infra, "netlas": netlas_cli}
+    return discovery, {"zone": zone, "ruta_zona": ruta_zona, "infra": infra, "netlas": netlas_cli}
 
 
 def _anotar_codigo(rec: dict, lote: Lote, discovery, solo_de) -> None:
@@ -663,7 +665,7 @@ def _higiene_dns(rec: dict, args, lote: Lote, ctx: dict) -> None:
             declarados = lote.nombres_del_codigo(espera=0).get(domain)
         en_uso = load_in_use(domain)
         higiene = _medida("higiene DNS", domain, "HIGIENE", lambda: dns_hygiene.analizar(
-            dr["inventario"], domain, args.output_dir, scan_dir, zone=ctx["zone"],
+            dr["inventario"], domain, args.output_dir, scan_dir, zone=ctx["zone"], ruta_zona=ctx["ruta_zona"] or "",
             fuentes=dr.get("subdomain_sources", {}), infra_configurada=bool(ctx["infra"]),
             dominios_propios=lote.propios, base=args.higiene_base, en_uso=en_uso, declarados=declarados,
             comodines=dr.get("dns_wildcards")))
@@ -928,7 +930,7 @@ def _fases_en_paralelo(rec: dict, args, lote: Lote, discovery) -> None:
         (alarmas y brechas) y por los pendientes. Si algún dominio del lote sigue sin su
         consulta no gasta la cuota: los correos esperan a los informes."""
         from scripts.modules import personas
-        if lote.por_dominio.pendientes():
+        if lote.faltan_dominios():
             return {}
         conocidos = personas.correos_conocidos({"hunter": hunter}, lote.propios, _correos_manuales(lote))
         if conocidos:
@@ -1399,29 +1401,28 @@ def run_diario(args) -> int:
     """Comprobación diaria ligera. Para cron, devuelve 0 si no hay novedades, 10 si las
     hay y 20 si no las hay pero alguna fuente quedó sin comprobar."""
     from scripts.modules import diario
-    pedidos = args.domain or args.domain_opt or args.file
-    # Si lo pedido no vale se dice: pasar a targets.txt sería mirar otra cosa.
-    domains = collect_domains(args) if pedidos else [d for d in _leer_lista("targets.txt") if is_valid_domain(d)]
+    domains = dominios_o_targets(args)
     if not domains:
-        ui.warn("--diario necesita un dominio (-d), un fichero (-f) o targets.txt")
-        return 2
-    res = diario.ejecutar(domains, args.output_dir, lista=_lista_vigilancia(args), usar_tor=args.tor)
+        ui.warn("--diario necesita un dominio válido (-d), un fichero (-f) o targets.txt")
+        return SALIDA_USO
+    malos = [f"{m}: mal escrito, no se ha mirado" for m in args.invalidos]
+    res = diario.ejecutar(domains, args.output_dir, lista=_lista_vigilancia(args), usar_tor=args.tor, mal_escritos=malos)
     _pintar_vigilancia(res.get("vigilancia") or {})
     for c in res["cambios"]:
         (ui.warn if c["severidad"] in ("critica", "alta", "media") else ui.info)(
             _limpio(f"[{c['severidad'].upper()}] {c.get('dominio', '')}: {c['titulo']}"))
-    for f in res.get("fallos") or []:
+    for f in [*malos, *(res.get("fallos") or [])]:
         ui.warn(f"SIN COMPROBAR: {_limpio(f)}")
     ui.info(f"Comprobación diaria: {res['novedades']} novedad(es) en {res['segundos']} s → {res['destino']}/")
     try:
         from scripts.modules import avisos
         threats = [i.get("threat_intel") or {} for i in (res.get("por_dominio") or {}).values()]
         _notificar(args, avisos.desde_cambios(res["cambios"], informe=res["destino"]),
-                   [x for t in threats for x in avisos.sin_comprobar(t)])
+                   [*malos, *(x for t in threats for x in avisos.sin_comprobar(t))])
         log.info(tiempos.cerrar(args.output_dir, tipo="diario"))
     except Exception as e:  # noqa: BLE001
         ui.warn(f"Avisos y tiempos: {_limpio(e)}")
-    return res["codigo_salida"]
+    return res["codigo_salida"] or (diario.SALIDA_CON_FALLOS if malos else 0)
 
 
 def run_heal_onions(apply: bool = False) -> int:
@@ -1558,11 +1559,11 @@ def _cerrar_permisos(output_dir: str) -> None:
         ui.warn(f"Permisos de {output_dir}/: {_limpio(e)}")
 
 
-def _comprobaciones_previas(args, con_docker: bool, con_red: bool = True) -> bool:
+def _comprobaciones_previas(args, con_docker: bool, con_tor: bool, con_red: bool = True) -> bool:
     """False si no merece la pena empezar (sin disco, sin dependencias o sin red)."""
     try:
         from scripts.modules import salud
-        previa = salud.comprobar(args.output_dir, con_tor=args.tor, con_docker=con_docker, con_red=con_red)
+        previa = salud.comprobar(args.output_dir, con_tor=con_tor, con_docker=con_docker, con_red=con_red)
         for linea in salud.texto(previa, solo_problemas=True).splitlines():
             ui.warn(_limpio(linea))
         if previa["bloquea"]:
@@ -1631,6 +1632,7 @@ def main(argv=None):
     # ── Modos de vigilancia e incidentes (no necesitan el escaneo completo) ──────
     if getattr(args, "sin_cache", False):
         os.environ["VIGILANCIA_SIN_CACHE"] = "1"
+    avisar_sin_efecto(args)
     if args.emails_file:
         return _con_turno(args, run_emails)
     if args.diario:
@@ -1642,17 +1644,18 @@ def main(argv=None):
     if args.shodan_compare:
         from scripts.modules import shodan_compare
         try:
-            domains = collect_domains(args) or _leer_lista("targets.txt")
+            domains = dominios_o_targets(args)
         except PeticionIncorrecta as e:
             ui.error(_limpio(e))
             return SALIDA_USO
         if not domains:
-            print("[!] --shodan-compare necesita un dominio (-d) o un fichero targets.txt")
+            ui.warn("--shodan-compare necesita un dominio válido (-d), un fichero (-f) o targets.txt")
             return SALIDA_USO
-        return shodan_compare.run(
+        codigo = shodan_compare.run(
             domains, old_key=os.getenv("SHODAN_API_KEY", ""), new_key=os.getenv("SHODAN_COMPARE_KEY", ""),
             budget=args.shodan_budget, out_dir=args.output_dir,
         )
+        return codigo or (SALIDA_ERROR if args.invalidos else 0)
     if args.reanudar and os.path.isdir(args.reanudar):
         # Los informes van donde estaba el escaneo a medias, no a la carpeta por defecto. Se decide
         # aquí para que el cerrojo sea el de esa carpeta.
@@ -1709,8 +1712,10 @@ def run_escaneo(args) -> int:
             )
         elif args.socradar:
             ui.warn("SOCRadar solicitado pero falta SOCRADAR_API_KEY / SOCRADAR_COMPANY_ID en .env.")
+        avisar_sin_efecto(args, {"fp": do_fp, "dw": do_dw, "sr": do_sr})
 
-    if not _comprobaciones_previas(args, con_docker=do_fp and not reanudado, con_red=not reanudado):
+    if not _comprobaciones_previas(args, con_docker=do_fp and not reanudado, con_tor=args.tor and do_dw and not reanudado,
+                                   con_red=not reanudado):
         return SALIDA_PREVIA
     no_existen = [] if reanudado else _sin_existir(domains)
     domains = [d for d in domains if d not in no_existen]
@@ -1729,6 +1734,7 @@ def run_escaneo(args) -> int:
 
     lote = Lote(args, domains)
     lote.fallos += [f"{d}: el dominio no existe, no se ha analizado" for d in no_existen]
+    lote.fallos += [f"{m}: mal escrito, no se ha analizado" for m in getattr(args, "invalidos", [])]
     registros: list = []
     try:
         if reanudado:
@@ -1804,7 +1810,7 @@ def _escanear(domains: list, args, lote: Lote, pedidas: dict, registros: list) -
             lote.fallos.append(f"{domain}: {_motivo(e)}")
             ui.error(f"Error analizando {domain}: {_limpio(e)}")
             log.debug("detalle", exc_info=True)
-        if (not lote.vigilancia or lote.vigilancia.terminada) and not (pedidas["dw"] and lote.por_dominio.pendientes()):
+        if (not lote.vigilancia or lote.vigilancia.terminada) and not (pedidas["dw"] and lote.faltan_dominios()):
             _informar_pendientes()
 
     if pendientes and lote.vigilancia:

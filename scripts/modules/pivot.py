@@ -22,28 +22,21 @@ Nota: los hits de pivoting se reportan en su propia sección y NO escalan
 automáticamente el nivel de riesgo; es el analista quien valida.
 """
 
-import os
 import re
 from typing import Dict, List
 
 from . import estado
-from .ioc_extractor import ocultar_credenciales
+from .ioc_extractor import RE_CORREO, ocultar_credenciales
 from .utils import get_logger, motivo_de_red, ocultar_secretos, run_parallel
+from .vigilancia import _num
 
 log = get_logger()
 
 
-def _entero(nombre: str, defecto: int) -> int:
-    try:
-        return int(os.getenv(nombre, "") or defecto)
-    except ValueError:
-        return defecto
-
-
 # Límite de semillas por tipo (correo/dominio). Ajustable por entorno.
-PIVOT_MAX_PER_TYPE = _entero("PIVOT_MAX_PER_TYPE", 3)
+PIVOT_MAX_PER_TYPE = int(_num("PIVOT_MAX_PER_TYPE", 3))
 # Tiempo máximo de la segunda vuelta en foros (cada semilla se busca en todos).
-PIVOT_BUDGET_S = _entero("PIVOT_BUDGET_S", 300)
+PIVOT_BUDGET_S = int(_num("PIVOT_BUDGET_S", 300))
 
 # Dominios que salen en cualquier texto y no llevan a ningún sitio: pivotar sobre
 # «gmail.com» devuelve media dark web, no algo relacionado con nosotros.
@@ -62,7 +55,6 @@ def es_dominio_comun(dominio: str) -> bool:
     return any(d == c or d.endswith("." + c) for c in DOMINIOS_COMUNES)
 
 
-_RE_CORREO = re.compile(r"[a-z0-9._%+\-]+@(?:[a-z0-9\-]+\.)+[a-z]{2,24}")
 _RE_DOMINIO = re.compile(r"(?:[a-z0-9_\-]+\.)+[a-z]{2,24}")
 
 
@@ -107,7 +99,7 @@ def collect_pivot_seeds(summary: Dict, domain: str, breaches: Dict = None,
 
     def _propio(correo: str) -> bool:
         # `fullmatch`: un «correo:contraseña» colado en la lista no es un correo.
-        if not domain or not _RE_CORREO.fullmatch(correo):
+        if not domain or not RE_CORREO.fullmatch(correo):
             return False
         host = correo.rsplit("@", 1)[1]
         return host == domain or host.endswith("." + domain)

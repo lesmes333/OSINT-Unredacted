@@ -32,7 +32,7 @@ from typing import Any, Dict, List
 import requests
 
 from . import estado, rotacion
-from .ioc_extractor import CLAVE_OCULTA, parece_clave
+from .ioc_extractor import CLAVE_OCULTA, RE_CORREO, parece_clave
 from .socradar import ALARMA_CERRADA, _tapar_texto
 from .utils import escribir_atomico, get_logger, motivo_de_red
 
@@ -40,7 +40,6 @@ log = get_logger()
 
 HUDSON_EMAIL = "https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email"
 _GRAVEDAD = {"infostealer": 0, "credencial_publicada": 1, "brecha": 2}
-_RE_CORREO = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}$")
 
 
 _BUZONES = ("info", "help", "soporte", "support", "admin", "contacto", "hola", "hello", "rrhh", "ventas", "sales",
@@ -145,7 +144,7 @@ def correos_conocidos(threat: Dict, dominios: List[str], extra: List[str] = None
 
     def _add(c):
         c = str(c or "").strip().lower()
-        if _RE_CORREO.match(c) and c.split("@")[1] in dominios and c not in vistos:
+        if RE_CORREO.fullmatch(c) and c.split("@")[1] in dominios and c not in vistos:
             vistos.append(c)
 
     for e in (threat.get("hunter") or {}).get("emails") or []:
@@ -420,7 +419,9 @@ def personas_a_avisar(threat: Dict) -> List[Dict]:
                 "que": "Su correo aparece en brechas de servicios de terceros",
                 "detalle": ", ".join(str(b) for b in (r.get("breaches") or [])[:8])
                            + (f" y {len(r['breaches']) - 8} más" if len(r.get("breaches") or []) > 8 else ""),
-                "que_hacer": "Cambiar la contraseña en esos servicios y allí donde la reutilice.",
+                "que_hacer": "Cambiar la contraseña en esos servicios y allí donde la reutilice."
+                             + (" Alguna de esas listas sale de equipos infectados: revisar también el suyo."
+                                if any("stealer" in str(b).lower() for b in r.get("breaches") or []) else ""),
             })
 
     for f in filas.values():

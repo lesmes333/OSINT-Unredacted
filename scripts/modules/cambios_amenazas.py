@@ -143,14 +143,20 @@ def _infostealer(threat: Dict) -> Optional[Dict]:
     info = (ds or {}).get("infostealer") or {}
     if ds is None or info.get("status") != "success" or _descartada(info):
         return None
-    urls = info.get("urls_todas") or info.get("urls") or []
+    from .darkweb_sources import url_sin_secretos
+    urls: Dict[str, int] = {}
+    for u in info.get("urls_todas") or info.get("urls") or []:
+        if isinstance(u, dict):
+            # Sin parámetros: los escaneos anteriores guardaban la dirección entera y cortada a 200
+            # caracteres, y con ellos la misma de siempre saldría como nueva.
+            limpia = re.split(r"\?|#[^/]*=", url_sin_secretos(u.get("url", "")))[0]
+            urls[limpia] = urls.get(limpia, 0) + int(u.get("ocurrencias") or 0)
     return {"empleados": int(info.get("employees") or 0),
             "usuarios": int(info.get("users") or 0),
             # `completa`: el escaneo guardó TODAS las URL y no solo las 30 primeras;
             # solo entonces una URL que no estaba se puede llamar «nueva».
             "completa": bool(info.get("urls_todas")),
-            "urls": {u.get("url", ""): int(u.get("ocurrencias") or 0)
-                     for u in urls if isinstance(u, dict)}}
+            "urls": urls}
 
 
 def _vigilancia(threat: Dict) -> Optional[Dict]:
@@ -235,17 +241,23 @@ def _vulnerabilidades(threat: Dict) -> Optional[Dict]:
     if vu.get("status") not in ("success", "partial") or _descartada(vu):
         return None
     fotos = {}
+    fuentes = vu.get("fuentes") or {}
+    miradas = {campo: (fuentes.get(f) or {}).get("estado") == estado.OK for campo, f in (("kev", "kev"), ("exploit", "exploitdb"))}
     for t in vu.get("results") or []:
         cves = t.get("cves") or []
-        if not cves:
+        posibles = t.get("cves_posibles") or []
+        if not cves and not posibles:
             continue
         fotos[f"{t.get('technology')} {t.get('version')}"] = {
             "cves": [c.get("id") for c in cves],
+            "posibles": [c.get("id") for c in posibles],
+            "criticos": [c.get("id") for c in cves + posibles if c.get("severity") == "CRITICAL"],
             "total": int(t.get("total_cves_tecnologia") or len(cves)),
-            "peor": min((c.get("severity") or "UNKNOWN" for c in cves),
+            "peor": min((c.get("severity") or "UNKNOWN" for c in cves), default="UNKNOWN",
                         key=lambda s: {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}.get(s, 4)),
-            "kev": [c.get("id") for c in cves if c.get("explotada_activamente")],
-            "exploit": [c.get("id") for c in cves if c.get("exploit_available")],
+            "kev": [c.get("id") for c in cves + posibles if c.get("explotada_activamente")],
+            "exploit": [c.get("id") for c in cves + posibles if c.get("exploit_available")],
+            "miradas": miradas,
             "hosts": list(t.get("hosts") or []),
         }
     return fotos
@@ -443,12 +455,12 @@ def _cmp_vigilancia(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dict]:
         # Lo fechado antes de la pasada anterior ya existía: sale ahora porque se busca más,
         # no porque haya actividad nueva. Sin fecha no se puede saber y no se descarta.
         antiguas = [h for h in hs if ant.get("fecha") and h["fecha"] and h["fecha"][:10] < ant["fecha"]]
-        titulo = f"«{termino}» aparece en {len(hs)} sitio(s) nuevos"
+        titulo = f"«{termino}» aparece en {len(hs)} sitio(s) nuevo(s)"
         if antiguas:
-            detalle += (f" {len(antiguas)} de {len(hs)} son anteriores al {ant['fecha']}: no constaban, "
-                        "pero no son actividad nueva.")
+            detalle += (f" {len(antiguas)} de {len(hs)} ya existía(n) antes del {ant['fecha']}: no constaba(n), "
+                        "pero no es actividad nueva.")
             if de_actor and len(antiguas) == len(hs):
-                titulo = f"«{termino}»: {len(hs)} referencia(s) antiguas que no constaban"
+                titulo = f"«{termino}»: {len(hs)} referencia(s) antigua(s) que no constaba(n)"
         out.append(_c("critica" if con_clave else ("info" if de_actor else "alta"), "Lista de vigilancia",
                       titulo, detalle,
                       [f"{h['fuente']} · {h['fecha'] or 'sin fecha'} · grado {h['grado']}"
@@ -476,7 +488,7 @@ def _cmp_incidentes(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dict]:
     cerrados = [i for i in ant if i not in act]
     if cerrados:
         out.append(_c("mejora", "Incidentes (SOCRadar)",
-                      f"{len(cerrados)} alarma(s) ya no aparecen como abiertas",
+                      f"{len(cerrados)} alarma(s) ya no aparece(n) como abierta(s)",
                       ", ".join(_recortar(cerrados, 10))))
     return out
 
@@ -505,9 +517,36 @@ def _cmp_correos(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dict]:
     nuevos = {e: b for e, b in act.items() if not any(e in f for f in previas)}
     if not nuevos:
         return []
-    return [_c("alta", "Correos en brechas", f"{len(nuevos)} correo(s) corporativo(s) nuevos en brechas",
+    return [_c("alta", "Correos en brechas", f"{len(nuevos)} correo(s) corporativo(s) nuevo(s) en brechas",
                "Aparecen en filtraciones de terceros. Cambiar la contraseña allí donde se reutilice.",
                [f"{e}: {', '.join(b)}" for e, b in nuevos.items()], clave="correos_brecha")]
+
+
+def _explotacion_nueva(tech: str, v: Dict, previas: List[Dict], nuevos: List[str], donde: str) -> List[Dict]:
+    """Los CVE que ya se conocían en esta versión y que ahora se explotan o tienen exploit público."""
+    casos: Dict[tuple, List[str]] = {}
+    for campo in ("kev", "exploit"):
+        for cve in v[campo]:
+            con = [f for f in previas if cve in f["cves"] + f["posibles"]]
+            if cve in nuevos or not con or any(cve in f[campo] for f in con):
+                continue
+            consta = any(f["miradas"][campo] for f in con)
+            # Si ya se avisa de que se explota, el exploit no añade nada; y si no consta, no es noticia.
+            if campo == "exploit" and (cve in v["kev"] or not consta):
+                continue
+            casos.setdefault((campo, cve in v["criticos"], cve not in v["cves"], consta), []).append(cve)
+    out = []
+    for (campo, critico, posible, consta), cves in casos.items():
+        que = "se está(n) explotando" if campo == "kev" else "ya tiene(n) un exploit público"
+        titulo = (f"{tech}: {len(cves)} CVE(s) ya conocido(s) {'ahora ' if consta and campo == 'kev' else ''}{que}"
+                  + (", si la versión instalada es la afectada" if posible else "")
+                  + ("" if consta else "; no consta si ya se explotaba(n) antes"))
+        grave = campo == "kev" and critico and not posible
+        leve = campo == "exploit" and posible           # el mismo plazo que su ficha
+        out.append({**_c("critica" if grave else "media" if leve else "alta", "Software vulnerable", titulo, donde,
+                         [f"{c}: {'explotación activa (catálogo CISA KEV)' if campo == 'kev' else 'exploit público'}" for c in cves],
+                         clave=f"software:{tech}"), "plazo": "HOY" if grave else "ESTE MES" if leve else "ESTA SEMANA"})
+    return out
 
 
 def _cmp_vulnerabilidades(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dict]:
@@ -517,20 +556,22 @@ def _cmp_vulnerabilidades(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dic
         # en el último, la versión de siempre no es una novedad.
         vistos = {c for f in previas for c in (f.get(tech) or {}).get("cves") or []}
         nuevos = [c for c in v["cves"] if c not in vistos]
-        if not nuevos:
-            continue
-        sev = ("critica" if v["peor"] == "CRITICAL"
-               else "alta" if v["kev"] or v["peor"] == "HIGH" or v["exploit"] else "media")
-        extra = []
-        if v["kev"]:
-            extra.append(f"explotación activa conocida: {', '.join(v['kev'])}")
-        if v["exploit"]:
-            extra.append(f"exploit público: {', '.join(v['exploit'])}")
         hosts = v["hosts"]
         donde = (f"{len(hosts)} host(s): {', '.join(hosts[:6])}" + ("…" if len(hosts) > 6 else "")) if hosts else ""
+        out += _explotacion_nueva(tech, v, [f[tech] for f in previas if tech in f], nuevos, donde)
+        if not nuevos:
+            continue
+        kev, exploit = ([c for c in v[k] if c in v["cves"]] for k in ("kev", "exploit"))
+        sev = ("critica" if v["peor"] == "CRITICAL"
+               else "alta" if kev or v["peor"] == "HIGH" or exploit else "media")
+        extra = []
+        if kev:
+            extra.append(f"explotación activa conocida: {', '.join(kev)}")
+        if exploit:
+            extra.append(f"exploit público: {', '.join(exploit)}")
         out.append(_c(sev, "Software vulnerable",
-                      f"{tech}: {len(nuevos)} CVE(s) no vistos antes" if vistos
-                      else f"{tech} detectado con {v['total']} CVE(s) conocidos",
+                      f"{tech}: {len(nuevos)} CVE(s) no visto(s) antes" if vistos
+                      else f"{tech} detectado con {v['total']} CVE(s) conocido(s)",
                       " · ".join(x for x in [donde] + extra if x), nuevos,
                       clave=f"software:{tech}"))
     return out
@@ -583,12 +624,12 @@ def _cmp_inventario(ant: Dict, act: Dict, previas: List[Dict]) -> List[Dict]:
     renovados = [h for h in ant["caducados"] if h not in act["caducados"] and h not in act["tls_caducado"]
                  and (h in act["tls_vigente"] or h in act["no_resuelven"] or not act["web"])]
     if renovados:
-        out.append(_c("mejora", "Certificados", f"{len(renovados)} certificado(s) caducado(s) ya resueltos",
+        out.append(_c("mejora", "Certificados", f"{len(renovados)} certificado(s) caducado(s) ya resuelto(s)",
                       "", renovados))
     recuperados = [h for h in ant["caidos"] if h not in act["caidos"]
                    and act["web"].get(h) in ("ok", "redirige", "restringido", "solo_http", "migrado", "redirige_fuera")]
     if recuperados:
-        out.append(_c("mejora", "Disponibilidad", f"{len(recuperados)} servicio(s) vuelven a responder",
+        out.append(_c("mejora", "Disponibilidad", f"{len(recuperados)} servicio(s) vuelve(n) a responder",
                       "", recuperados))
     return out
 

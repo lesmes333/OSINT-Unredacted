@@ -227,6 +227,9 @@ def cobertura(data: Dict) -> List[Dict]:
     sr = threat.get("socradar") or {}
     if sr.get("incidents"):
         _pon("incidentes", _consulta_incidentes(threat))
+        otras = _consulta_socradar(sr)
+        if otras["estado"] != estado.OK:
+            _pon("socradar", otras, "SOCRadar (resto de secciones)")
     elif sr:
         _pon("incidentes", estado.leer(sr))
     if dw:
@@ -275,6 +278,25 @@ def cobertura(data: Dict) -> List[Dict]:
         nombre = f"Vigilancia · {c.get('fuente', c.get('clave', ''))}"
         _pon(f"vigilancia:{c.get('clave', '')}", consulta_fuente(c), nombre)
     return una_por_fuente(list(filas.values()))
+
+
+_SECCIONES_SOCRADAR = {"dark_web": "dark web", "surface_web": "web abierta", "vip_protection": "directivos",
+                       "asm": "activos", "vulnerabilities": "vulnerabilidades"}
+
+
+def _consulta_socradar(sr: Dict) -> Dict:
+    """Las secciones de SOCRadar que no son las alarmas: cuáles faltan y por qué."""
+    leidas = {n: (sr[c], estado.leer(sr[c])) for c, n in _SECCIONES_SOCRADAR.items() if isinstance(sr.get(c), dict) and sr[c]}
+    # Con la misma clave contestan las demás: un «sin permiso» es un módulo que no está contratado.
+    fuera = [n for n, (d, _c) in leidas.items() if d.get("status") in ("invalid_key", "no_credits", "no_api_key", "advanced_key_required")]
+    mal = {n: c for n, (_d, c) in leidas.items() if n not in fuera and c["estado"] in (estado.NO_COMPROBADO, estado.PARCIAL)}
+    motivos = [f"{n}: {c.get('motivo') or estado.TEXTO[c['estado']]}" for n, c in mal.items()]
+    if fuera:
+        motivos.append(f"no incluido en el contrato o sin permiso: {', '.join(fuera)}")
+    if mal:
+        bien = len(leidas) - len(fuera) - sum(1 for c in mal.values() if c["estado"] == estado.NO_COMPROBADO)
+        return estado.consulta(estado.PARCIAL if bien else estado.NO_COMPROBADO, "; ".join(motivos), bien, len(leidas) - len(fuera))
+    return estado.consulta(estado.NO_CONFIGURADO if fuera else estado.OK, "; ".join(motivos))
 
 
 def _consulta_incidentes(threat: Dict) -> Dict:

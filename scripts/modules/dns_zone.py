@@ -44,7 +44,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
 from . import estado
-from .utils import escribir_atomico, get_logger, make_session, ocultar_secretos
+from .utils import escribir_atomico, get_logger, leer_texto, make_session, ocultar_secretos
 
 log = get_logger()
 
@@ -65,20 +65,6 @@ def _fqdn(name: str) -> str:
     `\\052.ejemplo.com` entraba en el inventario como si fuera un host.
     """
     return (name or "").strip().lower().rstrip(".").replace("\\052", "*")
-
-
-def _leer_texto(path: str) -> str:
-    """Lee un fichero de texto venga de donde venga.
-
-    Windows añade una marca BOM (y PowerShell guarda en UTF-16 lo que se redirige
-    con `>`): sin tratarla, el JSON no se reconocía y el primer nombre de una
-    lista llevaba un carácter invisible pegado.
-    """
-    with open(path, "rb") as fh:
-        crudo = fh.read()
-    if crudo.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return crudo.decode("utf-16", "replace")
-    return crudo.decode("utf-8-sig", "replace")
 
 
 # ============================================================
@@ -171,12 +157,13 @@ class DnsZone:
 
 # ---------- parsers ----------
 def _rec(name: str, rtype: str, values: Iterable[str], ttl=None, set_id: str = "") -> Optional[Dict]:
-    absoluto = (name or "").strip().endswith(".")
+    name = str(name or "")
+    absoluto = name.strip().endswith(".")
     name = _fqdn(name)
-    rtype = (rtype or "").strip().upper()
+    rtype = str(rtype or "").strip().upper()
     vals = []
     for v in values:
-        v = (v or "").strip()
+        v = str(v or "").strip()
         if not v:
             continue
         # Exportación de la consola de Route 53: los alias llegan como
@@ -238,13 +225,15 @@ def _parse_console_export(data: List[Dict]) -> List[Dict]:
 def _parse_aws_cli(data: Dict) -> List[Dict]:
     """Salida de `aws route53 list-resource-record-sets`."""
     out = []
-    for rrset in data.get("ResourceRecordSets", []):
+    for rrset in data.get("ResourceRecordSets") or []:
+        if not isinstance(rrset, dict):
+            continue
         name, rtype = rrset.get("Name", ""), rrset.get("Type", "")
         set_id = rrset.get("SetIdentifier", "")
         if rrset.get("AliasTarget"):
             r = _rec(name, "ALIAS", [rrset["AliasTarget"].get("DNSName", "")], None, set_id)
         else:
-            vals = [x.get("Value", "") for x in rrset.get("ResourceRecords", [])]
+            vals = [x.get("Value", "") for x in rrset.get("ResourceRecords") or []]
             r = _rec(name, rtype, vals, rrset.get("TTL"), set_id)
         if r:
             out.append(r)
@@ -309,6 +298,8 @@ def _parse_bind(text: str, domain: str) -> List[Dict]:
                 origin = absoluto(partes[1])
             continue
         trozos = _BIND_TROZO.findall(line)
+        if not trozos:                   # una comilla suelta
+            continue
         # Línea que empieza por espacio: mismo nombre que la anterior.
         # Se apunta ya: aunque el tipo no se conozca, lo que siga sin nombre es de este.
         name = last_name = last_name if line[0].isspace() else absoluto(trozos.pop(0))
@@ -368,9 +359,11 @@ def _parse_bind_sin_pistas(text: str, domain: str) -> List[Dict]:
 
 def _parse_csv(text: str) -> List[Dict]:
     """CSV con cabecera (name/type/value/ttl, tolerante a los nombres de la consola AWS)."""
+    # Excel en español guarda con «;». Se mira solo la cabecera: en los valores hay TXT con «;».
+    sep = max(",;\t", key=text.split("\n", 1)[0].count)
     # Los registros con varios valores los traen en una celda de varias líneas:
     # partir el texto antes de leerlo los pegaba en uno solo («1.2.3.41.2.3.5»).
-    rows = list(csv.reader(io.StringIO(text, newline="")))
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=sep))
     if not rows:
         return []
     header = [h.strip().lower() for h in rows[0]]
@@ -389,17 +382,22 @@ def _parse_csv(text: str) -> List[Dict]:
     i_alias = col("alias")
     if i_name is None or i_type is None or i_val is None:
         return []
-    out = []
+    out, cortas = [], 0
     for row in rows[1:]:
         if len(row) <= max(i_name, i_type, i_val):
+            cortas += any(c.strip() for c in row)
             continue
+        # Un editor puede haber recortado las últimas celdas de la fila.
+        alias, ttl = (row[i] if i is not None and i < len(row) else "" for i in (i_alias, i_ttl))
         rtype = row[i_type]
         values = row[i_val].splitlines()
-        if i_alias is not None and str(row[i_alias]).strip().lower() in ("yes", "sí", "si", "true"):
+        if alias.strip().lower() in ("yes", "sí", "si", "true"):
             rtype = "ALIAS"
-        r = _rec(row[i_name], rtype, values, row[i_ttl] if i_ttl is not None else None)
+        r = _rec(row[i_name], rtype, values, ttl)
         if r:
             out.append(r)
+    if cortas:
+        log.warning(f"[!] Zona DNS: {cortas} fila(s) del CSV sin nombre, tipo o valor: no se usan")
     return out
 
 
@@ -430,22 +428,12 @@ def _parse_lenient(text: str) -> List[Dict]:
     return out
 
 
-def load_zone(path: str, domain: str) -> Optional[DnsZone]:
-    """Carga una exportación de zona en cualquiera de los formatos soportados.
-
-    Detecta el formato por el contenido, no por la extensión: JSON de la
-    consola de Route 53, JSON de la CLI de AWS, fichero BIND o CSV. Si el JSON
-    está roto (pegado parcial), intenta rescatar los registros completos.
-    """
-    try:
-        text = _leer_texto(path)
-    except OSError as e:
-        log.warning(f"[!] Zona DNS: no se pudo leer {path}: {e}")
-        return None
+def _reconocer(text: str, domain: str) -> Tuple[List[Dict], str, str]:
+    """(registros, formato, por qué se sabe que la zona no está entera)."""
     stripped = text.lstrip()
     records: List[Dict] = []
     formato = ""
-    falta = ""          # por qué se sabe que la zona no está entera
+    falta = ""
     if stripped.startswith("[") or stripped.startswith("{"):
         try:
             data = json.loads(text)
@@ -463,13 +451,29 @@ def load_zone(path: str, domain: str) -> Optional[DnsZone]:
     if not records and ("$ORIGIN" in text or re.search(r"\sIN\s+(A|AAAA|CNAME|MX|NS|TXT)\s", text)):
         records, formato = _parse_bind(text, domain), "bind"
     primera_linea = stripped.splitlines()[0] if stripped else ""
-    if not records and "," in primera_linea:
-        records, formato = _parse_csv(text), "csv"
+    if not records and any(sep in primera_linea for sep in ",;\t"):
+        records, formato = _parse_csv(text.lstrip("\r\n")), "csv"
     if not records:
         # Último intento: a lo mejor es JSON "casi" válido sin corchetes.
         records, formato = _parse_lenient(text), "json-parcial"
     if not records:
         records, formato = _parse_bind_sin_pistas(text, domain), "bind"
+    return records, formato, falta
+
+
+def load_zone(path: str, domain: str) -> Optional[DnsZone]:
+    """Carga una exportación de zona en cualquiera de los formatos soportados.
+
+    Detecta el formato por el contenido, no por la extensión: JSON de la
+    consola de Route 53, JSON de la CLI de AWS, fichero BIND o CSV. Si el JSON
+    está roto (pegado parcial), intenta rescatar los registros completos.
+    """
+    try:
+        text = leer_texto(path)
+        records, formato, falta = _reconocer(text, domain)
+    except Exception as e:  # noqa: BLE001  (un fichero raro no puede dejar el dominio sin escanear)
+        log.warning(f"[!] Zona DNS: no se pudo leer {path}: {e}; se sigue sin la zona")
+        return None
     if not records:
         log.warning(f"[!] Zona DNS: no se reconoció ningún registro en {path}")
         return None
@@ -556,6 +560,13 @@ def find_host_lists(domain: str, zone_dir: str = None) -> List[str]:
     return sorted({c for c in cands if os.path.isfile(c) and not c.endswith((".example", ".md", ".bak"))})
 
 
+def _nombre_y_resto(linea: str) -> Tuple[str, str]:
+    """(nombre, lo demás) de una línea separada por tabulador, coma, «;» o espacios. Vale una dirección web."""
+    nombre, *resto = re.split(r"[,;\s]+", linea.strip(), maxsplit=1)
+    nombre = re.sub(r"^[a-z]+://|[:/].*", "", nombre.strip('"').lower())
+    return nombre.rstrip("."), resto[0].strip(' "') if resto else ""
+
+
 def load_host_list(path: str, domain: str) -> List[str]:
     """Nombres del dominio que aparecen en un listado de texto (TSV, CSV, una columna…).
 
@@ -565,8 +576,8 @@ def load_host_list(path: str, domain: str) -> List[str]:
     dom = domain.lower().rstrip(".")
     out = set()
     try:
-        for line in _leer_texto(path).splitlines():
-            tok = re.split(r"[\t,;\s]+", line.strip(), maxsplit=1)[0].strip(' "').lower().rstrip(".")
+        for line in leer_texto(path).splitlines():
+            tok, _ = _nombre_y_resto(line)
             # Las cabeceras caen solas al no terminar en el dominio. Filtrarlas por
             # palabra («name…») tiraba nombres reales como `names.ejemplo.com`.
             if not tok or tok.startswith(("#", "*")):
@@ -593,13 +604,18 @@ def load_in_use(domain: str, zone_dir: str = None) -> Dict[str, str]:
         if "en_uso" not in os.path.basename(ruta).lower():
             continue
         try:
-            for line in _leer_texto(ruta).splitlines():
-                campos = [c.strip() for c in re.split(r"[\t;]", line.strip(), maxsplit=1)]
-                host = campos[0].lower().rstrip(".")
+            for n, line in enumerate(leer_texto(ruta).splitlines(), 1):
+                host, motivo = _nombre_y_resto(line)
                 if not host or host.startswith("#"):
                     continue
-                if host == dom or host.endswith("." + dom):
-                    out[host] = campos[1] if len(campos) > 1 else ""
+                otros = [t.lower() for t in re.split(r'[,;\s"]+', motivo) if t]
+                if otros and all(t.endswith("." + dom) for t in otros):
+                    log.warning(f"[!] {os.path.basename(ruta)}, línea {n}: solo se protege {host}; pon cada nombre en su línea")
+                if host == dom or host.endswith("." + dom) and not host.startswith("*"):
+                    out[host] = motivo
+                elif "." in host or "." + dom in line.lower():      # las cabeceras no llevan nombres
+                    log.warning(f"[!] {os.path.basename(ruta)}, línea {n}: no empieza por un nombre de {dom}, "
+                                "así que no protege nada de que se proponga borrar")
         except OSError as e:
             log.warning(f"[!] No se pudo leer la lista {ruta}: {e}")
     return out
@@ -822,16 +838,21 @@ class KnownInfra:
         data = data or {}
         self.path = path
         self.ips: Dict[str, Dict] = {}
-        for ip, info in self._entradas(data, "ips"):
-            ip = ip.strip()
-            if ip:
-                self.ips[ip] = dict(info, ip=ip)
         self.rangos: List[Tuple[ipaddress._BaseNetwork, Dict]] = []
-        for cidr, info in self._entradas(data, "rangos"):
-            try:
-                self.rangos.append((ipaddress.ip_network(cidr.strip(), strict=False), dict(info, rango=cidr)))
-            except ValueError:
-                log.warning(f"[!] infra conocida: rango inválido '{cidr}'")
+        for campo in ("ips", "rangos"):
+            for texto, info in self._entradas(data, campo):
+                try:
+                    red = ipaddress.ip_network(texto.strip(), strict=False)
+                except ValueError:
+                    log.warning(f"[!] infra conocida: {path or 'el fichero'}: «{texto}» no es una IP ni un rango, no se usa")
+                    continue
+                # Un rango puesto en «ips» es un rango, y un /32 es una IP: manda lo escrito, no el apartado.
+                if red.num_addresses == 1:
+                    ip = str(red.network_address)
+                    self.ips[ip] = dict(info, ip=ip)
+                else:
+                    self.rangos.append((red, dict(info, rango=texto)))
+        self.rangos.sort(key=lambda r: -r[0].prefixlen)       # el más concreto manda sobre el que lo contiene
 
     def _entradas(self, data: Dict, campo: str) -> List[Tuple[str, Dict]]:
         """Pares (ip o rango, ficha). Vale también una lista de textos; lo demás se avisa."""
@@ -852,14 +873,12 @@ class KnownInfra:
         return bool(self.ips or self.rangos)
 
     def lookup(self, ip: str) -> Optional[Dict]:
-        if not ip:
-            return None
-        if ip in self.ips:
-            return self.ips[ip]
         try:
             addr = ipaddress.ip_address(ip)
         except ValueError:
             return None
+        if str(addr) in self.ips:
+            return self.ips[str(addr)]
         for net, info in self.rangos:
             if addr in net:
                 return info
@@ -887,7 +906,7 @@ def load_known_infra(path: str = None) -> KnownInfra:
     if not path or not os.path.isfile(path):
         return KnownInfra()
     try:
-        data = json.loads(_leer_texto(path))
+        data = json.loads(leer_texto(path))
         if not isinstance(data, dict):
             raise ValueError("tiene que ser {\"ips\": {…}, \"rangos\": {…}}")
     except (OSError, ValueError) as e:

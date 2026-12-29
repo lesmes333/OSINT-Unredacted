@@ -14,11 +14,10 @@ nunca impide un escaneo.
 """
 
 import functools
-import json
 import os
 from typing import Dict, List, Tuple
 
-from .utils import get_logger
+from .utils import get_logger, leer_json
 
 log = get_logger()
 
@@ -30,21 +29,29 @@ _RIESGOS = ("medio", "alto", "critico")
 def _leer() -> Dict:
     ruta = os.getenv("AJUSTES_LOCALES") or os.path.join(_RAIZ, "ajustes_locales.json")
     try:
-        with open(ruta, encoding="utf-8") as fh:
-            datos = json.load(fh)
+        datos = leer_json(ruta)
+        if not isinstance(datos, dict):
+            raise ValueError("tiene que ser un objeto, entre llaves, como el del ejemplo")
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
-        log.warning("   [!] ajustes_locales.json no se puede leer (%s): se sigue sin él", type(e).__name__)
+        log.warning("   [!] ajustes_locales.json no se puede leer (%s): se sigue sin él", e)
         return {}
-    return datos if isinstance(datos, dict) else {}
+    return datos
+
+
+def _seccion(clave: str, tipo: type):
+    valor = _leer().get(clave)
+    if valor is None or isinstance(valor, tipo):
+        return valor or tipo()
+    log.warning("   [!] ajustes_locales.json: «%s» no está escrito como en el ejemplo, se ignora", clave)
+    return tipo()
 
 
 def puertos() -> Dict[int, Tuple[str, str]]:
     """{número: (servicio, riesgo)}. Se añaden al catálogo y al barrido estándar."""
-    crudo = _leer().get("puertos")
     out = {}
-    for num, v in (crudo if isinstance(crudo, dict) else {}).items():
+    for num, v in _seccion("puertos", dict).items():
         try:
             n, servicio, riesgo = int(num), str(v[0]), str(v[1]).lower().replace("í", "i")
         except (ValueError, TypeError, IndexError, KeyError):
@@ -58,6 +65,4 @@ def puertos() -> Dict[int, Tuple[str, str]]:
 
 def lista(clave: str) -> List[str]:
     """Una lista de palabras del fichero, sin huecos ni repetidos."""
-    crudo = _leer().get(clave)
-    return list(dict.fromkeys(x.strip() for x in (crudo if isinstance(crudo, list) else [])
-                              if isinstance(x, str) and x.strip()))
+    return list(dict.fromkeys(x.strip() for x in _seccion(clave, list) if isinstance(x, str) and x.strip()))

@@ -892,7 +892,8 @@ def primera_vez_puertos(output_dir: str) -> Dict[str, Dict[int, str]]:
     """{ip: {puerto: primera vez que se vio abierto}} según el acumulado. {} si no hay BD.
 
     Sirve para decir «abierto desde al menos el…» aunque el informe sea de una
-    versión que no lo anotaba en cada puerto.
+    versión que no lo anotaba en cada puerto. La fecha se guarda por nombre: solo se le
+    apunta a la IP si las fotos dicen que el nombre ha tenido esa misma desde entonces.
     """
     ruta = os.path.join(output_dir, DB_FILENAME)
     if not os.path.isfile(ruta):
@@ -901,11 +902,21 @@ def primera_vez_puertos(output_dir: str) -> Dict[str, Dict[int, str]]:
     try:
         conn = sqlite3.connect(f"file:{ruta}?mode=ro", uri=True, timeout=30)
         try:
-            for ips, puerto, desde in conn.execute(
-                    "SELECT a.ips, p.port, p.first_seen FROM asset_ports p JOIN assets a ON a.host=p.host"):
+            con_fotos = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='run_assets'").fetchone())
+            # Se cruzan aquí y no en la consulta: sin índice por nombre, con miles de ellos tardaba minutos.
+            fotos: Dict[tuple, List[tuple]] = {}
+            for dominio, host, cuando, suyas in conn.execute(
+                    "SELECT domain, host, run_ts, ips FROM run_assets WHERE resolves=1 AND ips<>''") if con_fotos else ():
+                fotos.setdefault((dominio, host), []).append((cuando, suyas))
+            for dominio, host, ips, puerto, desde in conn.execute(
+                    "SELECT a.domain, a.host, a.ips, p.port, p.first_seen FROM asset_ports p JOIN assets a ON a.host=p.host"):
                 # Con varias IP no se sabe en cuál estaba abierto: no se afirma nada.
                 direcciones = (ips or "").split()
                 if len(direcciones) != 1:
+                    continue
+                suyas = fotos.get((dominio, host), [])
+                if con_fotos and (not any(x == ips and t[:10] <= desde[:10] for t, x in suyas)
+                                  or any(x != ips and t >= desde for t, x in suyas)):
                     continue
                 d = out.setdefault(direcciones[0], {})
                 if puerto not in d or desde < d[puerto]:

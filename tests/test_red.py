@@ -82,9 +82,10 @@ class Salida(unittest.TestCase):
     def setUp(self):
         red._controles.cache_clear()
         self.addCleanup(red._controles.cache_clear)
-        p = mock.patch.object(red.urllib.request, "getproxies", return_value={})
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (mock.patch.object(red.urllib.request, "getproxies", return_value={}),
+                  mock.patch.dict(os.environ, {"COMPROBAR_RED": "1"})):        # el .env de quien las pasa puede tenerla a 0
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_sin_red_no_se_empieza(self):
         with mock.patch.object(red.socket, "create_connection", side_effect=socket.gaierror("no")):
@@ -126,6 +127,11 @@ class Salida(unittest.TestCase):
 
 class DominioInexistente(unittest.TestCase):
     NO, SI, CALLA = cd.Respuesta(cd.AUSENTE, inexistente=True), cd.Respuesta(cd.AUSENTE), cd.Respuesta(cd.SIN_RESPUESTA)
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"COMPROBAR_RED": "1"})      # el .env de quien las pasa puede tenerla a 0
+        p.start()
+        self.addCleanup(p.stop)
 
     def _con(self, respuestas):
         vistas = []

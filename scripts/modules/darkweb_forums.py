@@ -363,9 +363,6 @@ def _que_impide_buscar(html: str, url: str, termino: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 # Extracción de menciones
 # ─────────────────────────────────────────────────────────────────────────────
-_MAX_HITS_FORO = 5
-
-
 def _limpio(texto: str) -> str:
     return re.sub(r"\s+", " ", texto).strip()
 
@@ -424,9 +421,10 @@ def _extract_forum_hits(html: str, terms: List[str], forum: Dict,
 
     Una mención vale si el término aparece como palabra completa en el texto y no
     es el foro repitiendo la búsqueda («Resultados para X»). El extracto se centra
-    en la mención: recortado desde el principio podía quedarse sin ella.
+    en la mención: recortado desde el principio podía quedarse sin ella. Se devuelven todas,
+    hasta TOPE_LECTURA por término: la que lleva contraseña puede ser la última.
     """
-    from .menciones import _buscar_variante, abrir_pagina, extracto_seguro, quitar_resalte
+    from .menciones import TOPE_LECTURA, _buscar_variante, abrir_pagina, extracto_seguro, quitar_resalte
     from .vigilancia import es_eco
 
     hits: List[Dict] = []
@@ -470,7 +468,7 @@ def _extract_forum_hits(html: str, terms: List[str], forum: Dict,
                              extract_iocs(extracto, domain).items() if v},
             })
             n += 1
-            if n >= _MAX_HITS_FORO:
+            if n >= TOPE_LECTURA:
                 break
     return hits
 
@@ -565,11 +563,13 @@ def consultar_foro(forum: Dict, domain: str, terms: List[str], presupuesto_s: fl
     """Busca cada término en un foro y dice de cuáles hubo respuesta.
 
     Devuelve {"hits", "contestados": [términos], "pendientes": {término: motivo},
-    "consulta"}. Si el foro está caído, exige sesión o pone un captcha se deja en
+    "consulta", "sin_listar": menciones sin contraseña que no caben}. Si el foro está caído, exige sesión o pone un captcha se deja en
     el primer término: insistir con los demás solo gasta el tiempo de los otros.
     """
     from urllib.parse import quote_plus
+    from .menciones import TOPE_LECTURA, primero_las_claves
     base_url, via_tor = _acceso(forum)
+    sin_leer = ""
     hits: List[Dict] = []
     contestados: List[str] = []
     pendientes: Dict[str, str] = {}
@@ -611,6 +611,8 @@ def consultar_foro(forum: Dict, domain: str, terms: List[str], presupuesto_s: fl
             pendientes[term] = motivo
             continue
         contestados.append(term)
+        if len(nuevos) >= TOPE_LECTURA:
+            sin_leer = f"la página trae más de {TOPE_LECTURA} menciones y no se han leído todas"
         if nuevos:
             log.info("   [+] %s: %d menciones de %s", forum["name"], len(nuevos), term)
             hits.extend(nuevos)
@@ -619,8 +621,12 @@ def consultar_foro(forum: Dict, domain: str, terms: List[str], presupuesto_s: fl
         if h["extracto"] not in vistos:
             vistos.add(h["extracto"])
             unicos.append(h)
-    return {"hits": unicos, "contestados": contestados, "pendientes": pendientes,
-            "consulta": estado.por_cobertura(len(contestados), len(terms), corte or next(iter(pendientes.values()), ""))}
+    listados = primero_las_claves(unicos)
+    consulta = estado.por_cobertura(len(contestados), len(terms), corte or next(iter(pendientes.values()), ""))
+    if sin_leer and consulta["estado"] == estado.OK:
+        consulta = {**consulta, "estado": estado.PARCIAL, "motivo": sin_leer}
+    return {"hits": listados, "contestados": contestados, "pendientes": pendientes, "sin_listar": len(unicos) - len(listados),
+            "consulta": consulta}
 
 
 def search_forum(forum: Dict, domain: str, terms: Optional[List[str]] = None) -> Optional[List[Dict]]:
@@ -679,6 +685,7 @@ def search_all_forums(domain: str, max_workers: int = 8,
     foros que requieren una dirección .onion en darkweb_onions.json para activarse.
     """
     from .utils import run_parallel
+    from .vigilancia import _num
 
     targets = load_forum_targets()
     con_acceso = accesibles(targets)
@@ -693,16 +700,17 @@ def search_all_forums(domain: str, max_workers: int = 8,
     respondieron: List[str] = []
     sin_respuesta = {**{f["name"]: "se agotó el tiempo" for f in con_acceso}, **{n: IMPOSIBLE for n in imposibles}}
     contestadas = 0
-    try:
-        presupuesto = float(os.getenv("FOROS_BUDGET_S", "240") or 240)
-    except ValueError:
-        presupuesto = 240.0
+    presupuesto = _num("FOROS_BUDGET_S", 240)
+    sin_listar: Dict[str, int] = {}
     for f, res in run_parallel(lambda f: consultar_foro(f, domain, a_buscar, presupuesto_s=presupuesto * 0.6),
                                con_acceso, max_workers=max_workers, label="forums", timeout=presupuesto):
         if not isinstance(res, dict):
             sin_respuesta[f["name"]] = f"error ({type(res).__name__})"
             continue
         all_hits.extend(res["hits"])
+        if res.get("sin_listar"):
+            sin_listar[f["name"]] = res["sin_listar"]
+            log.info("   [·] %s: %d menciones más, sin contraseña, que no se listan", f["name"], res["sin_listar"])
         contestadas += len(res["contestados"])
         if res["contestados"]:
             respondieron.append(f["name"])
@@ -725,6 +733,7 @@ def search_all_forums(domain: str, max_workers: int = 8,
         "buscados":      len(con_acceso),
         "respondieron":  respondieron,
         "sin_respuesta": sin_respuesta,
+        "sin_listar":    sin_listar,
         "sin_endpoint":  sin_endpoint,
         "consulta":      consulta,
     }

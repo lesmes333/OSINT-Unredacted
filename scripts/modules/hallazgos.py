@@ -12,7 +12,8 @@ recomendación (su «clave»), un estado:
     abierto         hay que hacer algo
     en curso        alguien está en ello: sigue en la lista, con su plazo
     aceptado        se ha decidido convivir con ello: exige MOTIVO y fecha de CADUCIDAD;
-                    al vencer, o si empeora respecto a como estaba al aceptarlo, vuelve a abierto
+                    al vencer, o si empeora respecto a como estaba al aceptarlo, vuelve a abierto.
+                    Que un día no se vea no gasta la aceptación
     falso positivo  se comprobó que no es un problema: exige MOTIVO. No caduca, y que el
                     escaneo deje de verlo no lo cierra: si vuelve igual, sigue descartado.
                     Si aparece algo distinto, vuelve a abierto
@@ -204,7 +205,9 @@ def _normalizar(h: Dict, avisos: List[str]) -> None:
         h["nota"] = " · ".join(x for x in (str(h.get("nota") or ""), f"estado escrito: {h.get('estado')}") if x)
         e = ABIERTO
     h["estado"] = e
-    if e not in APARTADOS:
+    if e != RESUELTO:
+        h.pop("estado_antes", None)
+    if e not in APARTADOS and h.get("estado_antes") != ACEPTADO:
         h.pop("aceptado_con", None)       # si se vuelve a aceptar, cuenta lo que haya entonces
     elif e == ACEPTADO and str(h.get("caduca") or "").strip() and not a_fecha(h["caduca"]):
         avisos.append(f"{h['clave']}: no se entiende la fecha «{h['caduca']}»; usa DD-MM-AAAA. "
@@ -286,8 +289,24 @@ def _sumar(clave: str, h: Dict, piezas: List[Dict]) -> Dict:
 def _abrir(h: Dict, momento: str, porque: str) -> None:
     h.update({"estado": ABIERTO, "reabierto_el": momento, "reabierto_por": porque,
               "veces_reabierto": int(h.get("veces_reabierto") or 0) + 1})
-    for k in ("resuelto_el", "resuelto_por", "aceptado_con", "cerrado_con"):
+    for k in ("resuelto_el", "resuelto_por", "aceptado_con", "cerrado_con", "estado_antes", "limite"):
         h.pop(k, None)
+
+
+def _reaparece(h: Dict, r: Dict, momento: str) -> None:
+    """Vuelve a verse algo resuelto. Lo que cerró el escaneo recupera su sitio si seguía aceptado o si
+    lo cerró una pasada de hoy mismo; en los demás casos, y si lo cerró una persona, se reabre."""
+    cuando = h.get("resuelto_el") or h.get("ultima_vez")
+    antes = h.get("estado_antes")
+    if antes == ACEPTADO or antes in PENDIENTES and str(cuando)[:10] == momento[:10]:
+        h["estado"] = antes
+        porque = _aceptacion(h, r, momento[:10]) if antes == ACEPTADO else ""
+        if porque:
+            _abrir(h, momento, porque)
+        for k in ("resuelto_el", "resuelto_por", "estado_antes"):
+            h.pop(k, None)
+        return
+    _abrir(h, momento, f"se dio por resuelto el {_bonita(cuando)} y vuelve a aparecer")
 
 
 def _otro_aviso(h: Dict, r: Dict) -> bool:
@@ -407,18 +426,49 @@ def _pendientes(h: Dict, de_hoy: Dict, comprobar: Callable, momento: str) -> Tup
             parte = _recortar(parte, campo, malos, solo_suyo=hoy is not None)
         if sigue:
             parte = {**parte, "visto": momento}
+        elif not _es_de(parte.get("visto"), momento):
+            parte = _sin_cuenta_atras(parte)
         quedan.append((parte, sigue, "; ".join(list(dict.fromkeys(motivos))[:2])))
     return quedan, cerrado
 
 
-def _nota_pendiente(parte: Dict, sigue: bool, motivo: str) -> str:
+def _es_de(visto, momento: str) -> bool:
+    return str(visto or "")[:10] == momento[:10]
+
+
+_CUENTAS_ATRAS = ((re.compile(r"caduca en -?\d+ día\(s\) \((\d{4}-\d{2}-\d{2})\)"), r"caducaba el \1; no se sabe si se ha renovado"),
+                  (re.compile(r"(Caduca el \d{4}-\d{2}-\d{2}): quedan -?\d+ día\(s\)"), r"\1"))
+
+
+def _sin_cuenta_atras(parte: Dict) -> Dict:
+    """«Caduca en 2 días» solo vale el día que se vio: después se dice la fecha."""
+    def cambia(t: str) -> str:
+        for patron, por in _CUENTAS_ATRAS:
+            t = patron.sub(por, t)
+        return t
+    return {**parte, **{k: cambia(parte[k]) for k in ("resumen", "plantilla") if isinstance(parte.get(k), str)},
+            "evidencia": [cambia(e) for e in parte.get("evidencia") or []]}
+
+
+def _otra_pasada(motivo: str, visto, que: str = "") -> str:
+    """Lo que se vio hoy y una pasada posterior del mismo día no ha vuelto a mirar."""
+    hora = str(visto)[11:16]
+    return (f"En la última pasada de hoy no se ha vuelto a comprobar{f': {que}' if que else ''} ({motivo}). "
+            f"Se vio hoy{f' a las {hora}' if hora else ''}.")
+
+
+def _nota_pendiente(parte: Dict, sigue: bool, motivo: str, momento: str) -> str:
     """Línea que avisa de una parte que hoy no se ha visto pero no está cerrada."""
     o = (parte.get("origen") or [{}])[0]
     campo = _lista_de(o)
     que = ", ".join(map(str, o[campo][:6])) + (f" y {len(o[campo]) - 6} más" if len(o[campo]) > 6 else "") if campo \
         else (o.get("dominio") or o.get("fuente") or "una de las fuentes")
-    return f"SIGUE SIN RESOLVER: {que} ({motivo})." if sigue else \
-        f"HOY NO SE HA COMPROBADO: {que} ({motivo or 'la fuente no respondió'}). Se vio el {_bonita(parte.get('visto'))}."
+    if sigue:
+        return f"SIGUE SIN RESOLVER: {que} ({motivo})."
+    motivo = motivo or "la fuente no respondió"
+    if _es_de(parte.get("visto"), momento):
+        return _otra_pasada(motivo, parte["visto"], que)
+    return f"HOY NO SE HA COMPROBADO: {que} ({motivo}). Se vio el {_bonita(parte.get('visto'))}."
 
 
 def _recien(h: Dict, referencia: str) -> bool:
@@ -426,13 +476,33 @@ def _recien(h: Dict, referencia: str) -> bool:
     return bool(referencia) and str(h.get("alta", ""))[:10] > referencia and not h.get("reabierto_el")
 
 
+def _poner_limite(h: Dict, plazo_antes: str, fecha: str) -> None:
+    """Fija la fecha límite. El plazo corre desde que se encargó, no desde que el puerto se abrió, y uno
+    que se acorta hoy corre desde hoy: si no, la tarea nacería vencida con una fecha ya pasada."""
+    desde, hoy = a_fecha(h.get("reabierto_el") or h.get("alta")), a_fecha(fecha)
+    tope, tope_antes = DIAS_PLAZO.get(h.get("plazo", "")), DIAS_PLAZO.get(plazo_antes or "")
+    limite = a_fecha(h.pop("limite", ""))
+    if tope is None or not desde or not hoy:
+        return
+    de_hoy, de_siempre = hoy + _dt.timedelta(days=tope), desde + _dt.timedelta(days=tope)
+    if desde == hoy or tope_antes is None:
+        limite = de_hoy if plazo_antes else de_siempre      # sin plazo anotado no consta que se haya acortado
+    else:
+        # Los estados de antes no guardaban la fecha: es la del plazo que tenían.
+        limite = limite or desde + _dt.timedelta(days=tope_antes)
+        if tope < tope_antes:
+            limite = min(limite, de_hoy)
+        elif tope > tope_antes and limite >= hoy:       # lo que ya iba tarde lo sigue estando
+            limite = max(limite, de_siempre)
+    h["limite"] = limite.isoformat()
+
+
 def _etiqueta(h: Dict, fecha: str, referencia: str) -> Dict:
     """Lo que la ficha enseña del seguimiento."""
     inicio = h.get("reabierto_el") or h.get("primera_vez")
     dias = _dias(inicio, fecha)
-    tope = DIAS_PLAZO.get(h.get("plazo", ""))
-    # El plazo corre desde que se encargó, no desde que el puerto se abrió.
-    vencida = tope is not None and _dias(h.get("reabierto_el") or h.get("alta"), fecha) > tope
+    limite = h.get("limite", "")
+    vencida = bool(limite) and limite < fecha
     sin, en_parte = h.get("sin_comprobar_desde", ""), h.get("en_parte_sin_comprobar_desde", "")
     recien = _recien(h, referencia)
     sin_constar = str(h.get("no_consta_nueva") or "") if recien else ""
@@ -449,35 +519,36 @@ def _etiqueta(h: Dict, fecha: str, referencia: str) -> Dict:
         texto = f"abierta desde hace {dias} día(s)" if dias else "abierta hoy"
     texto = f"EN CURSO · {texto}" if h["estado"] == EN_CURSO else texto
     texto += f" · en parte sin comprobar desde {_bonita(en_parte)}" if en_parte else ""
-    desde = a_fecha(h.get("reabierto_el") or h.get("alta"))
-    limite = (desde + _dt.timedelta(days=tope)).isoformat() if desde and tope is not None else ""
     return {"texto": texto + (" · VENCIDA" if vencida else ""), "limite": limite, "nueva": nueva, "no_consta_nueva": sin_constar, "vencida": vencida, "dias": dias,
             "primera_vez": h.get("primera_vez", ""), "ultima_vez": h.get("ultima_vez", ""),
-            "estado": h["estado"], "sin_comprobar_desde": sin, "motivo_sin_comprobar": h.get("motivo_sin_comprobar", ""),
+            "estado": h["estado"], "sin_comprobar_desde": sin, "en_parte_sin_comprobar_desde": en_parte, "motivo_sin_comprobar": h.get("motivo_sin_comprobar", ""),
             "responsable": str(h.get("responsable") or ""), "nota": str(h.get("nota") or ""),
             "tique": str(h.get("tique") or ""), "reabierto_por": h.get("reabierto_por", ""),
             "reabierta": bool(h.get("reabierto_el")) and str(h["reabierto_el"])[:10] > referencia}
 
 
-def _arrastrar(h: Dict) -> Dict:
+def _arrastrar(h: Dict, de_hoy: bool) -> Dict:
     """Recomendación de un hallazgo que hoy no ha salido pero no se puede cerrar, con lo
-    último que se supo de él."""
+    último que se supo de él. `de_hoy`: lo vio otra pasada de hoy y esta no lo ha mirado."""
     r = {k: copy.deepcopy(h[k]) for k in _CAMPOS_REC if k in h}
     r["clave"], r["arrastrada"] = h["clave"], True
     motivo = h.get("motivo_sin_comprobar") or "la fuente no respondió"
     sin = h.get("sin_comprobar_desde")
-    r["evidencia"] = [(f"HOY NO SE HA COMPROBADO ({motivo}). " if sin else f"SIGUE SIN RESOLVER ({motivo}). ")
-                      + f"Lo que sigue es del {_bonita(h.get('ultima_vez'))}."] + list(r.get("evidencia") or [])
-    r["resumen"] = f"{r.get('resumen', '')} " + (f"[sin comprobar desde {_bonita(sin)}]" if sin else f"[{motivo}]")
+    nota = _otra_pasada(motivo, h.get("ultima_vez")) if de_hoy else \
+        (f"HOY NO SE HA COMPROBADO ({motivo}). " if sin else f"SIGUE SIN RESOLVER ({motivo}). ") \
+        + f"Lo que sigue es del {_bonita(h.get('ultima_vez'))}."
+    r["evidencia"] = [nota] + list(r.get("evidencia") or [])
+    r["resumen"] = f"{r.get('resumen', '')} " + (f"[sin comprobar desde {_bonita(sin)}]" if sin else
+                                                 "[visto hoy, pero no en la última pasada]" if de_hoy else f"[{motivo}]")
     return r
 
 
-def _anotar_partes(h: Dict, quedan: List[Tuple[Dict, bool, str]], hoy: bool) -> None:
+def _anotar_partes(h: Dict, quedan: List[Tuple[Dict, bool, str]], hoy: bool, momento: str) -> None:
     """Deja en el hallazgo desde cuándo falta por comprobar: entero, o en parte si hoy se
-    ha visto lo demás."""
+    ha visto lo demás. Lo que ya vio otra pasada de hoy no cuenta como sin comprobar."""
     for k in ("sin_comprobar_desde", "motivo_sin_comprobar", "en_parte_sin_comprobar_desde"):
         h.pop(k, None)
-    sin = [str(p.get("visto") or "")[:10] for p, sigue, _ in quedan if not sigue]
+    sin = [str(p.get("visto") or "")[:10] for p, sigue, _ in quedan if not sigue and not _es_de(p.get("visto"), momento)]
     if hoy or len(sin) < len(quedan):
         if sin:
             h["en_parte_sin_comprobar_desde"] = min(sin)
@@ -574,8 +645,7 @@ def actualizar(est: Dict, recs: List[Dict], comprobar: Callable[[Dict], Tuple[Op
             # Si se cerró a mano DESPUÉS de este escaneo, los datos son anteriores al
             # arreglo y no lo desmienten.
             if visto > str(h.get("resuelto_el") or h.get("ultima_vez") or ""):
-                _abrir(h, momento, f"se dio por resuelto el {_bonita(h.get('resuelto_el') or h.get('ultima_vez'))} "
-                                   f"y vuelve a aparecer")
+                _reaparece(h, r, momento)
         else:
             # Lo que se vio otro día en un nombre, dominio o fuente que hoy no se ha mirado
             # sigue contando: sin esto se olvidaría, y después se cerraría en falso.
@@ -588,19 +658,21 @@ def actualizar(est: Dict, recs: List[Dict], comprobar: Callable[[Dict], Tuple[Op
                 porque = _aceptacion(h, r, fecha)
                 if porque:
                     _abrir(h, momento, porque)
+        plazo_antes = h.get("plazo", "")
         _copiar(h, r)
+        _poner_limite(h, plazo_antes, fecha)
         if str(h.get("alta") or "")[:10] == fecha:        # también al repetir el mismo día
             h.pop("no_consta_nueva", None)
             motivo = r.get("no_nueva") or (novedad(r) if novedad and referencia else "")
             if motivo:
                 h["no_consta_nueva"] = motivo
         h["ultima_vez"] = h["ultima_comprobacion"] = visto
-        _anotar_partes(h, quedan, hoy=True)
+        _anotar_partes(h, quedan, hoy=True, momento=momento)
         if r.get("historica") and h["estado"] != RESUELTO:
             h["sin_comprobar_desde"], h["motivo_sin_comprobar"] = visto[:10], "hoy no se han mirado sus puertos"
         if h["estado"] in PENDIENTES:
             seg = _etiqueta(h, fecha, referencia)
-            activas.append({**r, "evidencia": [_nota_pendiente(*q) for q in quedan] + list(r["evidencia"])
+            activas.append({**r, "evidencia": [_nota_pendiente(*q, momento) for q in quedan] + list(r["evidencia"])
                             + ([f"No se marca como nueva: {seg['no_consta_nueva']}."] if seg["no_consta_nueva"] else []),
                             "seguimiento": seg})
 
@@ -610,18 +682,21 @@ def actualizar(est: Dict, recs: List[Dict], comprobar: Callable[[Dict], Tuple[Op
         if h["estado"] == FALSO and not _aceptacion(h, None, fecha):
             continue          # descartado a conciencia: que hoy no salga no cambia nada
         quedan, motivo = _pendientes(h, {}, comprobar, momento)
-        _anotar_partes(h, quedan, hoy=False)
+        _anotar_partes(h, quedan, hoy=False, momento=momento)
         if not quedan:
-            h.update({"estado": RESUELTO, "resuelto_el": momento, "ultima_comprobacion": momento,
+            h.update({"estado_antes": h["estado"], "estado": RESUELTO, "resuelto_el": momento, "ultima_comprobacion": momento,
                       "resuelto_por": motivo or "el escaneo lo comprobó y ya no aparece"})
             continue
+        plazo_antes = h.get("plazo", "")
         _copiar(h, componer({k: h.get(k, "") for k in ("clave", "tipo", "titulo")}, [p for p, _, _ in quedan]))
         if h["estado"] in APARTADOS:
             porque = _aceptacion(h, None, fecha)
             if porque:
                 _abrir(h, momento, porque)
+        _poner_limite(h, plazo_antes, fecha)
         if h["estado"] in PENDIENTES:
-            activas.append({**_arrastrar(h), "seguimiento": _etiqueta(h, fecha, referencia)})
+            de_hoy = any(not sigue and _es_de(p.get("visto"), momento) for p, sigue, _ in quedan)
+            activas.append({**_arrastrar(h, de_hoy and not h.get("sin_comprobar_desde")), "seguimiento": _etiqueta(h, fecha, referencia)})
 
     est["escaneos"] = sorted(set(est.get("escaneos") or []) | {fecha})[-104:]
     est["ultimo"] = max(str(est.get("ultimo") or ""), momento)
@@ -655,8 +730,8 @@ def resumen(est: Dict, fecha: str, referencia: str, avisos: List[str] = None) ->
             "sin_comprobar": sum(1 for h in abiertos if h.get("sin_comprobar_desde")),
             "dias_medios": round(sum(dias) / len(dias)) if dias else 0,
             "resueltas": sorted(resueltos, key=lambda h: h["clave"]),
-            "aceptadas": sorted(({k: h.get(k, "") for k in corto} for h in hs if h["estado"] == ACEPTADO),
-                                key=lambda h: str(h["caduca"])),
+            "aceptadas": sorted(({**{k: h.get(k, "") for k in corto}, "caduca": str(a_fecha(h.get("caduca")) or "")}
+                                 for h in hs if h["estado"] == ACEPTADO), key=lambda h: h["caduca"]),
             "falsos_positivos": sorted(({k: h.get(k, "") for k in corto} for h in hs if h["estado"] == FALSO),
                                        key=lambda h: h["clave"]),
             "avisos": list(avisos or [])}
@@ -773,7 +848,7 @@ def main(argv: List[str] = None) -> int:
             if args.orden == "evolucion":
                 for f, c in sorted(est["evolucion"].items()):
                     print(f"{_bonita(f)} · " + " · ".join(f"{c.get(k, '?')} {k.replace('_', ' ')}" for k in _CIFRAS))
-                print(f"{len(est['evolucion'])} fecha(s) apuntadas")
+                print(f"{len(est['evolucion'])} fecha(s) apuntada(s)")
                 return 0
             h = _buscar(est, args.clave)
             if args.orden == "aceptar":
@@ -799,6 +874,7 @@ def main(argv: List[str] = None) -> int:
             elif args.orden == "cerrar":
                 h.update({"estado": RESUELTO, "motivo": args.motivo, "resuelto_el": ahora,
                           "resuelto_por": f"cerrado a mano: {args.motivo}", "cerrado_con": _foto(h)})
+                h.pop("estado_antes", None)
             else:
                 _abrir(h, ahora, "reabierto a mano")
             guardar(args.outputs, est)
@@ -810,4 +886,6 @@ def main(argv: List[str] = None) -> int:
 
 
 if __name__ == "__main__":
+    from .arranque import preparar
+    preparar()
     sys.exit(main())

@@ -46,6 +46,7 @@ from typing import Dict, Iterator, List, Optional
 from . import estado
 from .ioc_extractor import ocultar_credenciales, recortar_tapado
 from .utils import escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
+from .vigilancia import _num
 
 log = get_logger()
 
@@ -119,17 +120,11 @@ def _extract_iocs(text: str, domain: str) -> Dict:
 
 # ── Límites y presupuestos (conservadores por defecto) ────────────────────────
 def _int_env(name: str, default: int) -> int:
-    try:
-        return int(_env(name) or default)
-    except ValueError:
-        return default
+    return int(_num(name, default))
 
 
 def _float_env(name: str, default: float) -> float:
-    try:
-        return float(_env(name) or default)
-    except ValueError:
-        return default
+    return _num(name, default)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -838,19 +833,20 @@ async def _search_scan(domain: str, terms: Optional[List[str]] = None,
             for matched in encontrados if modo_lista else encontrados[:1]:
                 if (clave_canal, msg.id, matched if modo_lista else "") in seen:
                     continue
-                if not modo_lista and hits_canal.get(clave_canal, 0) >= max_hits_ch:
-                    break
-                seen.add((clave_canal, msg.id, matched if modo_lista else ""))
-                url = (f"https://t.me/{uname}/{msg.id}" if uname
-                       else f"https://t.me/c/{getattr(entity, 'id', '')}/{msg.id}")
-                fecha = msg.date.date().isoformat() if getattr(msg, "date", None) else ""
                 # El extracto se centra en la coincidencia: en un volcado de
                 # miles de líneas los primeros 400 caracteres no son los nuestros.
                 # Las contraseñas se tapan antes de cortar: partida por el borde, una
                 # contraseña ya no se reconoce y quedaba a la vista.
                 tapado = ocultar_credenciales(texto)[0]
                 pos = _posicion(tapado, matched)
-                extracto = re.sub(r"\s+", " ", recortar_tapado(tapado, max(0, pos - 150), pos + 250)[0])
+                recorte, clave = recortar_tapado(tapado, max(0, pos - 150), pos + 250)
+                extracto = re.sub(r"\s+", " ", recorte)
+                if not modo_lista and not clave and hits_canal.get(clave_canal, 0) >= max_hits_ch:
+                    break                           # el tope es para la charla, no para las credenciales
+                seen.add((clave_canal, msg.id, matched if modo_lista else ""))
+                url = (f"https://t.me/{uname}/{msg.id}" if uname
+                       else f"https://t.me/c/{getattr(entity, 'id', '')}/{msg.id}")
+                fecha = msg.date.date().isoformat() if getattr(msg, "date", None) else ""
                 result["hits"].append({
                     "fuente":   f"telegram/{uname or canal}",
                     "canal":    uname or canal,
@@ -859,6 +855,7 @@ async def _search_scan(domain: str, terms: Optional[List[str]] = None,
                     "url":      url,
                     "fecha":    fecha,
                     "extracto": extracto,
+                    "incluye_contrasena": clave,
                     "iocs":     _extract_iocs(extracto if modo_lista else texto, domain),
                     "via_tor":  False,
                 })

@@ -3,7 +3,7 @@ import re
 from typing import Dict, List, Tuple
 
 from . import ajustes_locales
-from .dominios_parecidos import separar
+from .rdap import registrable
 
 
 # ============================================================
@@ -204,9 +204,6 @@ _NO_SON_PRUEBAS = ("testimon", "testament", "testigo", "contest", "latest", "pro
 _RE_NO_SON_PRUEBAS = re.compile("^(?:" + "|".join(sorted(_NO_SON_PRUEBAS, key=len, reverse=True)) + ")+")
 
 
-_SEGUNDO_NIVEL = {"com", "org", "net", "edu", "gob", "gov", "gub", "go", "nom", "co", "ac", "or", "ne", "mil", "web"}
-
-
 def _lleva_marca(etiqueta: str, marca: str) -> bool:
     """¿Lleva la marca pegada? Como sufijo vale cualquiera (apidev, k8stest); como prefijo solo las
     de 4+ letras, porque «dev» delante cazaría `device` y «qa» o «stg», casi cualquier cosa.
@@ -225,10 +222,7 @@ def classify_environment(host: str, domain: str) -> Dict:
     # El dominio raíz no tiene etiqueta propia: `mi-demo.com` o `ejemplo.dev` no son
     # entornos de pruebas porque su nombre o su terminación lo parezcan. Si se analiza
     # un subdominio (staging.ejemplo.com), lo que va delante del raíz sí cuenta.
-    raiz = ".".join(separar(domain)).lstrip(".")
-    # `separar` no conoce todas las terminaciones: de demo.com.uy saca «com.uy», que no es de nadie.
-    if raiz.split(".")[0] not in _SEGUNDO_NIVEL:
-        domain = raiz
+    domain = registrable(domain)
     sub = "" if host == domain else host[: -(len(domain) + 1)] if host.endswith("." + domain) else host
     low = sub.lower()
     # Trocear en etiquetas y, dentro de cada etiqueta, en palabras alfanuméricas

@@ -183,8 +183,8 @@ def desde_codigo(codigo: Dict, inventario: Dict, dominio: str, hoy: str = "") ->
             ev.append(f"Además, {info} claves de API de Google dentro de apps móviles (públicas por diseño: restringirlas, no rotarlas)")
         ficheros = {s["donde"] for s in graves}
         recs.append(_rec("secretos_en_codigo", "secretos_en_codigo",
-                         f"{len(ficheros)} ficheros con credenciales o datos sensibles en "
-                         f"{len({f.split(':')[0] for f in ficheros})} repositorios.",
+                         f"{len(ficheros)} fichero(s) con credenciales o datos sensibles en "
+                         f"{len({f.split(':')[0] for f in ficheros})} repositorio(s).",
                          lectura_codigo(codigo, hoy) + ev, "", origen={"fuente": "codigo"}, elementos=ficheros))
         recs[-1]["visto"] = _momento_de(codigo.get("fecha"))
     recs += _de_historial(codigo.get("historial") or {})
@@ -209,7 +209,7 @@ def _de_historial(historial: Dict) -> List[Dict]:
           + (f" · retirada el {str(h['retirado_el'])[:10]}" if h.get("retirado_el") else "") for h in hs]
     leido = f"Historial leído el {str(historial.get('fecha'))[:10]}." if historial.get("fecha") else ""
     rec = _rec("secretos_en_historial", "secretos_en_historial",
-               f"{len(hs)} credencial(es) retiradas del código siguen visibles en el historial de "
+               f"{len(hs)} credencial(es) retirada(s) del código sigue(n) visible(s) en el historial de "
                f"{len({h.get('repo') for h in hs})} repositorio(s).", [leido] + _lista(ev, 25), "",
                origen={"fuente": "historial"},
                elementos=[f"{h.get('repo')}:{h.get('ruta')}:{h.get('tipo')}" for h in hs])
@@ -301,6 +301,9 @@ def _sin_version(o: Dict, threat: Dict, disc: Dict, hallazgo: Dict) -> List[str]
     return [h for h in o.get("hosts") or [] if h in vistas and not any(re.search(r"\d", v) for v in vistas[h])]
 
 
+_IP_AUSENTE = "ya no sale en el inventario; comprobar a mano si sigue siendo nuestra"
+
+
 def _ip_comprobada(o: Dict, data: Dict) -> Tuple[bool, str]:
     """¿Este informe ha vuelto a mirar la IP del hallazgo (sus puertos o su reputación)?"""
     threat, disc = data.get("threat_intel") or {}, data.get("discovery") or {}
@@ -308,7 +311,11 @@ def _ip_comprobada(o: Dict, data: Dict) -> Tuple[bool, str]:
         ab = threat.get("abuseipdb") or {}
         ficha = (ab.get("ips") or {}).get(o.get("ip")) or (ab if ab.get("ip") == o.get("ip") else None)
         ok = ab.get("status") == "ok" and bool(ficha) and estado.comprobado({"status": "ok", **(ficha or {})})
-        return ok, "la IP ya no tiene denuncias vigentes" if ok else "hoy no se ha consultado la reputación de esa IP"
+        if ok:
+            return True, "la IP ya no tiene denuncias vigentes"
+        inv = disc.get("inventario") or {}
+        ausente = inv.get("activos") and not any(o.get("ip") in (a.get("ips") or []) + (a.get("ipv6") or []) for a in inv["activos"])
+        return False, "hoy no se ha consultado la reputación de esa IP" + (": " + _IP_AUSENTE if ausente else "")
     c = _consulta_puertos(disc)
     inv = disc.get("inventario") or {}
     ip, barrido = o.get("ip"), inv.get("barrido") or {}
@@ -317,7 +324,7 @@ def _ip_comprobada(o: Dict, data: Dict) -> Tuple[bool, str]:
         # El informe dice IP por IP qué se barrió: vale aunque otras quedaran a medias.
         if ip not in (barrido.get("ips_barridas") or []):
             return False, "hoy no se ha barrido esa IP: " + str((barrido.get("ips_no_barridas") or {}).get(
-                ip, "ya no sale en el inventario; comprobar a mano si sigue siendo nuestra"))
+                ip, _IP_AUSENTE))
         if (barrido.get("errores") or {}).get(ip):
             return False, "el barrido de esa IP tuvo errores"
         mirados |= set((barrido.get("puertos_extra") or {}).get(ip) or [])
@@ -468,14 +475,19 @@ def _origen_comprobado(o: Dict, informes: Dict[str, Dict], codigo: Dict, hallazg
 
     if fuente in ("puertos", "abuseipdb"):
         # Son de la IP, no del dominio: vale que la haya mirado el escaneo de cualquiera.
-        motivo = "hoy no se ha escaneado ningún dominio con esa IP"
-        for d in informes.values():
+        suyos = hallazgo.get("dominios") or []
+        faltan = [d for d in suyos if d not in informes]
+        motivo = f"hoy no se ha escaneado {', '.join(_lista(faltan, 3))}" if faltan else "hoy no se ha escaneado ningún dominio con esa IP"
+        en_inventario = False
+        for dom, d in informes.items():
             ok, m = _ip_comprobada(o, d)
             if ok:
                 return True, m
-            en_inventario = any(o.get("ip") in (a.get("ips") or []) + (a.get("ipv6") or [])
-                                for a in ((d.get("discovery") or {}).get("inventario") or {}).get("activos") or [])
-            if en_inventario or len(informes) == 1:
+            if any(o.get("ip") in (a.get("ips") or []) + (a.get("ipv6") or [])
+                   for a in ((d.get("discovery") or {}).get("inventario") or {}).get("activos") or []):
+                motivo, en_inventario = m, True
+            # Que la IP ya no salga solo significa algo si se han escaneado todos los dominios que la tenían.
+            elif not (faltan or en_inventario) and (dom in suyos or len(informes) == 1):
                 motivo = m
         return False, motivo
 
@@ -857,12 +869,20 @@ PUERTO_AJENO = {
 }
 
 
+def _mas_antiguo(p: Dict, q: Optional[Dict]) -> Dict:
+    """De dos apuntes de un puerto, la fecha más antigua y, si es la de un nombre y no la de la IP, de cuál."""
+    con = [x for x in (p, q or {}) if x.get("desde")]
+    x = min(con, key=lambda x: (x["desde"], bool(x.get("desde_en")))) if con else {}
+    return {"desde": x.get("desde", ""), "desde_en": x.get("desde_en", "")}
+
+
 def _peor_puerto(q: Optional[Dict], p: Dict) -> Dict:
     """De dos apuntes del mismo puerto (otro nombre, otro dominio), el que manda: lo visto hoy
     antes que un recuerdo, después lo más grave y, si empatan, el que ya estaba."""
     def _peso(x: Dict) -> Tuple:
         return bool(x.get("visto_el")), _ORDEN_PUERTO.get(x["riesgo"], 2)
-    return p if not q or _peso(p) < _peso(q) else {**q, "desde": p["desde"], "nuevo": p["nuevo"]}
+    return p if not q or _peso(p) < _peso(q) \
+        else {**q, **{k: p[k] for k in ("desde", "desde_en", "nuevo")}}
 
 
 def _nivel_en_su_entorno(activo: Dict, puerto: int, nivel: str) -> str:
@@ -901,7 +921,10 @@ def _de_puertos(disc: Dict, dominio: str, historico: Dict[str, Dict[int, str]] =
                                        "otra_ip": True})
             g["otra_ip"] = g["otra_ip"] and bool(p.get("otra_ip"))
             confirmado = bool(conf) or str(p.get("identificacion") or "") == "confirmado"
-            desde = ((historico or {}).get(ip) or {}).get(num) or str(p.get("primera_vez") or "")
+            # `primera_vez` es del nombre, que pudo tener otra IP: solo el histórico dice que era esta.
+            de_la_ip = ((historico or {}).get(ip) or {}).get(num)
+            desde = {"desde": de_la_ip or str(p.get("primera_vez") or ""),
+                     **({} if de_la_ip or not p.get("primera_vez") else {"desde_en": str(a.get("host") or "")})}
             q = g["puertos"].get(str(num))
             motivo = str(conf.get("motivo") or p.get("motivo") or "")
             if nivel != base:
@@ -910,7 +933,7 @@ def _de_puertos(disc: Dict, dominio: str, historico: Dict[str, Dict[int, str]] =
                 "servicio": str(conf.get("producto") or conf.get("servicio") or p.get("servicio") or "desconocido"),
                 "riesgo": nivel, "motivo": motivo,
                 "identificacion": "confirmado con una sonda" if confirmado else "supuesto por el número de puerto",
-                "desde": min(x for x in (desde, (q or {}).get("desde")) if x) if desde or (q or {}).get("desde") else "",
+                **_mas_antiguo(desde, q),
                 "nuevo": bool(p.get("es_nuevo")) and (q or {"nuevo": True})["nuevo"],
                 **({"visto_el": str(p["visto_el"])} if p.get("visto_el") else {})}
             g["puertos"][str(num)] = _peor_puerto(q, este)
@@ -947,7 +970,7 @@ def _de_puertos(disc: Dict, dominio: str, historico: Dict[str, Dict[int, str]] =
         r["plantilla_puertos"] = ((f"La IP {ip} tiene abiertos a Internet" if not historica
                                    else f"Nombres que hoy van a la IP {ip} tenían abiertos a Internet en otra dirección, sin comprobar hoy en esta"
                                    if g["otra_ip"] else f"La IP {ip} tenía abiertos a Internet, sin comprobar hoy")
-                                  + ": {puertos}. Apuntan a ella {n} nombre(s).")
+                                  + ": {puertos}. En esa IP hay {n} nombre(s).")
         if historica:
             r["historica"], r["visto"] = True, max(p["visto_el"] for p in g["puertos"].values())
         _recomponer(r)
@@ -996,23 +1019,27 @@ def _panel(clave: str, donde: str, filas: List[Tuple[str, List[str], bool]], fue
 
 
 def con_su_clave(recs: List[Dict], est: Dict) -> List[Dict]:
-    """Los paneles de hoy, con la clave que ya tenían en el seguimiento (`est`).
+    """Los paneles y los ficheros expuestos de hoy, con la clave que ya tenían en el seguimiento (`est`).
 
     La clave lleva la IP, y detrás de un balanceador la IP cambia cada día: el mismo panel salía
     resuelto y nuevo a diario, y nunca vencía. Si su clave no está abierta y sí lo está la de otra
     ficha del mismo tipo que comparte nombre, es esa. No se cambia la forma de la clave: lo ya
     guardado, aceptado o asignado se perdería."""
     from . import hallazgos as hz
-    paneles = [r for r in recs if r["clave"].startswith("panel:")]
+    con_ip = ("panel:", "ficheros:")
+    paneles = [r for r in recs if r["clave"].startswith(con_ip)]
     if not paneles:
         return recs
     est = copy.deepcopy(est)
     hz.sanear(est)
-    abiertas = {c: h for c, h in est["hallazgos"].items() if c.startswith("panel:") and h["estado"] != hz.RESUELTO}
+    # Lo aceptado que un día no se vio está resuelto, pero su aceptación sigue valiendo si vuelve.
+    abiertas = {c: h for c, h in est["hallazgos"].items() if c.startswith(con_ip)
+                and (h["estado"] != hz.RESUELTO or h.get("estado_antes") == hz.ACEPTADO)}
     grupos: Dict[str, List[Dict]] = {}
     for r in paneles:
         suyas = [c for c, h in abiertas.items() if h.get("tipo") == r["tipo"] and set(h.get("hosts") or []) & set(r["hosts"])]
-        clave = r["clave"] if r["clave"] in suyas or not suyas else min(suyas, key=lambda c: (str(abiertas[c].get("alta") or ""), c))
+        clave = r["clave"] if r["clave"] in suyas or not suyas else \
+            min(suyas, key=lambda c: (abiertas[c]["estado"] == hz.RESUELTO, str(abiertas[c].get("alta") or ""), c))
         grupos.setdefault(clave, []).append(r)
     cambiadas = {id(r): c for c, rs in grupos.items() for r in rs if r["clave"] != c}
     if not cambiadas:
@@ -1083,7 +1110,7 @@ def _de_abandonados(disc: Dict, dominio: str) -> List[Dict]:
                and (a.get("servicio_abandonado") or {}).get("reclamable") == "no"]
     if muertos:
         recs.append(_rec("servicio_abandonado", f"abandonado_muerto:{dominio}",
-                         f"{len(muertos)} nombre(s) de {dominio} apuntan a un recurso borrado que nadie más puede reclamar.",
+                         f"{len(muertos)} nombre(s) de {dominio} apunta(n) a un recurso borrado que nadie más puede reclamar.",
                          _lista(f"{a['host']} → {a['servicio_abandonado'].get('cname', '?')} "
                                 f"({a['servicio_abandonado'].get('servicio', '?')})" for a in muertos), dominio,
                          plazo="CUANDO SE PUEDA",
@@ -1109,10 +1136,9 @@ def _control(nombre: str) -> str:
 def _pasos_correo(problemas: List[Dict], dmarc: Dict, spf: Dict = None) -> List[str]:
     """Los pasos de ESTE dominio. Con los generales, uno que ya rechaza los correos falsos leía «p=none»."""
     pasos = list(dict.fromkeys(f"{p['control']}: {p['accion']}" for p in problemas if p.get("accion")))
-    politica = dmarc.get("politica_efectiva")
     # Con un SPF que acepta a cualquiera, DMARC se supera igual: su política no protege de nada.
-    if dmarc.get("estado") == "ok" and politica in ("quarantine", "reject") and (spf or {}).get("estado") != "abierto":
-        pasos.append(f"No bajar la política DMARC mientras tanto: ya está en p={politica}, y eso es lo que protege al dominio.")
+    if dmarc.get("estado") == "ok" and dmarc.get("politica_efectiva") in ("quarantine", "reject") and (spf or {}).get("estado") != "abierto":
+        pasos.append(f"No bajar la política DMARC mientras tanto: ya está en p={dmarc.get('politica') or dmarc['politica_efectiva']}, y eso es lo que protege al dominio.")
     return pasos
 
 
@@ -1149,8 +1175,8 @@ def _de_correo(data: Dict, dominio: str) -> List[Dict]:
             limpio = normalize("NFKD", p["texto"]).encode("ascii", "ignore").decode().lower()
             marcas.append(f"{p['control']}: {' '.join(re.findall(r'[a-z]+', limpio)[:6])}")
     resumen = " ".join([f"{dominio}:", *(x[0]["texto"] for x in serios[:3]),
-                        f"Además, {menores} mejora(s) menores." if menores else ""]).strip() if serios \
-        else f"{menores} mejora(s) menores en la protección del correo de {dominio}."
+                        f"Además, {menores} mejora(s) menor(es)." if menores else ""]).strip() if serios \
+        else f"{menores} mejora(s) menor(es) en la protección del correo de {dominio}."
     ficha = _rec("correo_dns", f"correo_dns:{dominio}", resumen, ev, dominio, plazo=vale[0][1],
                  origen={"fuente": "correo_dns", "dominio": dominio, "controles": sorted(niveles)},
                  elementos=list(niveles), niveles=niveles, marcas=marcas)
@@ -1176,8 +1202,8 @@ def _de_emisores(data: Dict, dominio: str) -> List[Dict]:
         if c.get("emisor_nuevo"):
             por.setdefault(str(c.get("emisor") or "desconocido"), []).append(c)
     return [_rec("certificado_emisor_nuevo", f"emisor_nuevo:{dominio}:{emisor}",
-                 f"{len(cs)} certificado(s) de {dominio} emitidos por «{emisor}», que no se había usado antes: "
-                 "confirmar que lo pidió alguien de la casa.",
+                 f"{len(cs)} certificado(s) de {dominio} emitido(s) por «{emisor}», que no se había usado antes: "
+                 "confirmar que lo(s) pidió alguien de la casa.",
                  _lista([f"Emitido el {str(c.get('desde'))[:10]} para {', '.join(_lista(c.get('nombres') or [], 6))}"
                          for c in cs]), dominio, origen={"fuente": "puntual"}, elementos=[c.get("id", "") for c in cs])
             for emisor, cs in sorted(por.items())]
@@ -1197,7 +1223,7 @@ def _de_parecidos(data: Dict, dominio: str) -> List[Dict]:
           + f" · prioridad {f.get('prioridad', '?')}" + (" · RECIENTE" if f["dominio"] in recientes else "")
           + f" · {'; '.join(f.get('motivos') or [])}" for f in fs]
     return [_rec("dominio_parecido", f"parecidos:{dominio}",
-                 f"{len(fs)} dominio(s) parecidos a {dominio} con servidor de correo, sin revisar.", _lista(ev, 25), dominio,
+                 f"{len(fs)} dominio(s) parecido(s) a {dominio} con servidor de correo, sin revisar.", _lista(ev, 25), dominio,
                  origen={"fuente": "parecidos", "dominio": dominio, "nombres": sorted(f["dominio"] for f in fs)},
                  elementos=[f["dominio"] for f in fs])]
 
@@ -1222,7 +1248,7 @@ def _de_sin_vigilar(data: Dict) -> List[Dict]:
     r["aparte"] = [f"No se cuenta {f['dominio']}: solo consta por un certificado guardado en el código"
                    + (f" ({', '.join(f['donde'][:2])})" if f.get("donde") else "")
                    + ", y puede ser de un proveedor o de un cliente." for f in todos if f not in fs]
-    r["plantilla"] = "{n} dominio(s) que parecen de la empresa no están en la lista de escaneo."
+    r["plantilla"] = "{n} dominio(s) que parece(n) de la empresa no está(n) en la lista de escaneo."
     _recomponer(r)
     return [r]
 
@@ -1335,7 +1361,8 @@ def _de_software(threat: Dict, disc: Dict, dominio: str, codigo: Dict = None) ->
         if otra_rama:
             ev.append(f"En {len(otra_rama)} de ellos {otra_rama[0]['rango']}: {', '.join(c['id'] for c in otra_rama[:8])}")
         if posibles:
-            ev.append(f"Otros {len(posibles)} CVE dependen de la versión exacta de {nombre}. Los que antes hay que descartar: "
+            ev.append(("Otro CVE depende" if len(posibles) == 1 else f"Otros {len(posibles)} CVE dependen")
+                      + f" de la versión exacta de {nombre}. Lo primero que hay que descartar: "
                       + "; ".join(f"{c['id']} ({c.get('severity')}"
                                   + (", SE ESTÁ EXPLOTANDO" if c.get("explotada_activamente") else "")
                                   + (", con exploit" if c.get("exploit_available") else "")
@@ -1370,7 +1397,7 @@ def _de_software(threat: Dict, disc: Dict, dominio: str, codigo: Dict = None) ->
         r["maquinas"] = maquinas
         peor = min((c.get("severity") or "UNKNOWN" for c in cuentan), key=lambda s: _ORDEN_SEV.get(s, 4))
         r["plantilla"] = f"{nombre} en {{n}} host(s): " + (f"{total} CVE(s), el peor {peor}" if cves else
-                                                           f"{len(serios)} CVE(s) serios que dependen de la versión exacta") \
+                                                           f"{len(serios)} CVE(s) serio(s) que depende(n) de la versión exacta") \
             + ("" if exacta else "; versión exacta sin confirmar") \
             + ("; sin explotación conocida ni exploit público" if porque.startswith("no se conoce")
                and not any(c.get("exploit_available") for c in posibles) else "") + "."
@@ -1468,7 +1495,7 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
                  origen={"fuente": "socradar"}, elementos=[f"alarma {i}" for i in lineas])
         r["vivas"] = {i: vivas[i] for i in lineas}
         r["lineas"] = lineas
-        r["plantilla"] = "{n} alarma(s) " + ("CRÍTICAS " if critica else "") + "abiertas sin revisar."
+        r["plantilla"] = "{n} alarma(s) " + ("crítica(s) " if critica else "") + "abierta(s) sin revisar."
         _recomponer(r)
         recs.append(r)
 
@@ -1490,11 +1517,11 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
         # Un elemento por cuenta: si después de aceptarlo hay más, se nota; si hay menos, no.
         if info.get("employees"):
             recs.append(_rec("infostealer_empleados", f"infostealer_empleados:{dominio}",
-                             f"{info['employees']} equipo(s) de empleados infectados ({dominio}).", urls, dominio, origen=origen,
+                             f"{info['employees']} equipo(s) de empleados infectado(s) ({dominio}).", urls, dominio, origen=origen,
                              elementos=[f"equipo {i + 1}" for i in range(min(int(info["employees"]), 500))]))
         if info.get("users"):
             recs.append(_rec("infostealer_clientes", f"infostealer_clientes:{dominio}",
-                             f"{info['users']} cuenta(s) de clientes robadas en {dominio}.", urls, dominio, origen=origen,
+                             f"{info['users']} cuenta(s) de clientes robada(s) en {dominio}.", urls, dominio, origen=origen,
                              elementos=[f"cuenta {i + 1}" for i in range(min(int(info["users"]), 500))]))
 
     # 7. Puertos, paneles y software vulnerable
@@ -1530,14 +1557,14 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
     con_www = [a for a in acciones.get("arreglar") or [] if a.get("www_de")]
     if con_www:
         recs.append(_rec("www_sin_destino", f"www_sin_destino:{dominio}",
-                         f"{len(con_www)} nombre(s) de {dominio} con www que dan error, y sin www funcionan.",
+                         f"{len(con_www)} nombre(s) de {dominio} con www que da(n) error, y sin www funciona(n).",
                          _lista((f"{a['host']}: {_corto(a.get('motivo'), 260)}" for a in con_www), donde=lista_dns), dominio,
                          origen=higiene, elementos=[a["host"] for a in con_www]))
     privadas = [f"{a.get('host')} → {a.get('ip')}" for k in ("arreglar", "revisar") for a in acciones.get(k) or []
                 if re.search(r"privada|red interna", str(a.get("motivo", "")), re.I)]
     if privadas:
         recs.append(_rec("ip_privada_dns", f"ip_privada:{dominio}",
-                         f"{len(privadas)} nombre(s) públicos de {dominio} apuntan a la red interna.", _lista(privadas, donde=lista_dns), dominio,
+                         f"{len(privadas)} nombre(s) público(s) de {dominio} apunta(n) a la red interna.", _lista(privadas, donde=lista_dns), dominio,
                          origen=higiene, elementos=privadas))
     declarar = acciones.get("inventariar") or []
     if declarar:
@@ -1550,7 +1577,7 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
         r["aparte"] = [f"{d.get('ip')} ha cambiado desde el escaneo anterior ({', '.join(d['hosts'][:2])}): parece la dirección "
                        "de un balanceador, que rota; declarar el balanceador, no la IP."
                        for d in declarar if d.get("hosts") and set(d["hosts"]) <= cambian]
-        r["plantilla"] = "{n} IP(s) propias sin declarar."
+        r["plantilla"] = "{n} IP(s) propia(s) sin declarar."
         _recomponer(r)
         recs.append(r)
 
@@ -1559,11 +1586,11 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
     # 10. Servicios caídos
     caidos = inv.get("servicios_caidos") or []
     if caidos:
-        recs.append(_rec("servicio_caido", f"caidos:{dominio}", f"{len(caidos)} servicio(s) de {dominio} responden con error.",
+        recs.append(_rec("servicio_caido", f"caidos:{dominio}", f"{len(caidos)} servicio(s) de {dominio} responde(n) con error.",
                          _lista((f"{h} — {_corto((activos.get(h) or {}).get('estado_web_detalle'), 90)}" for h in caidos),
                                 donde=_fichero(dominio, "inventario_activos_*.csv")), dominio,
                          origen={"fuente": "web", "dominio": dominio, "hosts": list(caidos)}, elementos=caidos))
-        recs[-1]["plantilla"] = f"{{n}} servicio(s) de {dominio} responden con error."
+        recs[-1]["plantilla"] = f"{{n}} servicio(s) de {dominio} responde(n) con error."
 
     # 11. Leak sites
     for h in (((threat.get("darkweb") or {}).get("dark_sources") or {}).get("leaksites_hits")) or []:
@@ -1578,8 +1605,8 @@ def desde_informe(data: Dict, codigo: Dict = None, historico_puertos: Dict = Non
     if nuevos:
         # Lo que sale de probar nombres pudo existir siempre: que hoy se acierte no dice cuándo se creó.
         probados = [n for n in nuevos if set((activos.get(n) or {}).get("fuentes") or ["?"]) <= _ADIVINADO]
-        recs.append(_rec("subdominio_nuevo", f"nuevos:{dominio}", f"{len(nuevos)} nombre(s) nuevos en {dominio}"
-                         + (f"; {len(probados)} encontrados probando nombres, que pueden existir desde hace tiempo."
+        recs.append(_rec("subdominio_nuevo", f"nuevos:{dominio}", f"{len(nuevos)} nombre(s) nuevo(s) en {dominio}"
+                         + (f"; {len(probados)} encontrado(s) probando nombres, que puede(n) existir desde hace tiempo."
                             if probados else "."),
                          _lista(f"{n} → {', '.join((activos.get(n) or {}).get('ips') or []) or 'sin IP conocida'}"
                                 + (f" ({activos[n]['proveedor']})" if (activos.get(n) or {}).get("proveedor") else "")
@@ -1769,7 +1796,7 @@ def desde_vigilancia(v: Dict) -> List[Dict]:
                       + (f"; vistos ahora por primera vez: {', '.join(_lista(enlaces, 3))}" if enlaces else "; ninguno nuevo")
                       + (". Una huella JA3 la comparten todos los programas hechos con la misma biblioteca: por sí "
                          "sola no identifica a nadie" if hs[0].get("tipo") == "ja3" else ""))
-        recs.append(_rec("ip_actores", "ip_actores", f"{len(fichas)} IP de actores enriquecidas"
+        recs.append(_rec("ip_actores", "ip_actores", f"{len(fichas)} IP de actores enriquecida(s)"
                          + (f"; {citas} cita(s) de sus IP o huellas en fuentes abiertas." if citas else "."),
                          ev, "", plazo=None if fichas else "CUANDO SE PUEDA",
                          origen={"fuente": "vigilancia", "termino": "", "capas": []}, elementos=list(fichas)))
@@ -1809,7 +1836,7 @@ def _recomponer(r: Dict) -> None:
     if "vivas" in r:
         # El plazo es el de lo que hoy sigue siendo un riesgo; lo corregido o dado de baja solo hay que cerrarlo.
         quedan = [i for i in r.get("lineas") or {} if r["vivas"].get(i, "?") != "no"]
-        if "CRÍTICAS" in r.get("plantilla", ""):
+        if re.search("crítica", r.get("plantilla", ""), re.I):
             r["plazo"] = "HOY" if quedan else "ESTA SEMANA"
         else:
             r["plazo"] = "ESTA SEMANA" if any(r["lineas"][i].startswith("HIGH") for i in quedan) else "ESTE MES"
@@ -1836,7 +1863,7 @@ def _recomponer(r: Dict) -> None:
                           else f" {len(ajenos)} no quedan cubiertos por él: renovarlo no les sirve.")
         if vacios:
             lineas.append(f"Sin servicio detrás ({len(vacios)}), valorar borrarlos del DNS: {', '.join(vacios)}")
-            coletilla += f" {len(vacios)} no tienen servicio detrás."
+            coletilla += f" {len(vacios)} no tiene(n) servicio detrás."
         r["evidencia"] = lineas + [e for e in r["evidencia"]
                                    if not e.startswith(("Se sirve en: ", "NO CUBIERTOS por ", "Sin servicio detrás ("))]
     if "puertos" in r:
@@ -1845,7 +1872,8 @@ def _recomponer(r: Dict) -> None:
         for num, p in ps:
             fijas.append(f"Puerto {num}/tcp · {p['riesgo'].upper().replace('CRITICO', 'CRÍTICO')} · {p['servicio']} · "
                          f"{p['identificacion']}" + (f" · {p['motivo']}" if p.get("motivo") else "")
-                         + (f" · abierto desde al menos el {p['desde'][:10]}" if p.get("desde") else "")
+                         + (f" · abierto {'en ' + p['desde_en'] + ' ' if p.get('desde_en') else ''}desde al menos el {p['desde'][:10]}"
+                            if p.get("desde") else "")
                          + (" · NUEVO: estaba cerrado en el barrido anterior" if p.get("nuevo") else "")
                          + (f" · visto abierto el {_bonita_fecha(p['visto_el'])}, no comprobado hoy" if p.get("visto_el") else ""))
         if r.get("lugares"):
@@ -1947,8 +1975,7 @@ def _unir(ya: Optional[Dict], r: Dict) -> Dict:
         juntos = dict(ya["puertos"])
         for num, p in r["puertos"].items():
             q = juntos.get(num)
-            desdes = [x["desde"] for x in (p, q or {}) if x.get("desde")]
-            juntos[num] = _peor_puerto(q, {**p, "desde": min(desdes) if desdes else "",
+            juntos[num] = _peor_puerto(q, {**p, **_mas_antiguo(p, q),
                                            "nuevo": bool(p.get("nuevo") and (q or p).get("nuevo"))})
         ya["puertos"] = juntos
     if "lineas" in ya and "lineas" in r:

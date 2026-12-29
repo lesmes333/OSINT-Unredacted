@@ -332,7 +332,11 @@ def build_entity_graph(domain: str, discovery: dict, threat_intel: dict) -> dict
     # ── Pivoting: hits relanzados con los IOCs (fiabilidad baja, subcadena) ─────
     pivot = dw.get("pivoting", {}) if isinstance(dw, dict) else {}
     if isinstance(pivot, dict):
-        _ingest_hit_list(g, pivot.get("hits", []), "pivot", root)
+        # Con el nombre que ya tenía en la primera vuelta: el mismo foro preguntado dos veces no son dos fuentes.
+        for h in pivot.get("hits") or []:
+            if isinstance(h, dict):
+                fuente = re.sub(r"^pivot_tor:", "tor_search:", str(h.get("fuente") or ""))
+                _ingest_hit_list(g, [{**h, "fuente": fuente}], "foro" if h.get("foro") else "tor_search", root)
 
     # ── IOCs agregados (respaldo): los que no llegaron con procedencia por hit ──
     agg = dw.get("iocs", {}) if isinstance(dw, dict) else {}

@@ -103,10 +103,10 @@ fi
 
 # 5) Comprobaciones de herramientas externas (todas opcionales)
 command -v subfinder >/dev/null 2>&1 || \
-    echo "ℹ️  Subfinder no instalado (opcional). Mejora el descubrimiento: brew/apt install subfinder"
+    echo "ℹ️  Subfinder no instalado (opcional). Mejora el descubrimiento: brew install subfinder / en Linux, ver docs/GUIA.md, «Herramientas externas»"
 
 command -v searchsploit >/dev/null 2>&1 || \
-    echo "ℹ️  searchsploit no instalado (opcional, exploits). brew install exploitdb / apt install exploitdb"
+    echo "ℹ️  searchsploit no instalado (opcional, exploits). brew install exploitdb / en Linux, ver docs/GUIA.md, «Herramientas externas»"
 
 command -v tor >/dev/null 2>&1 || \
     echo "ℹ️  Tor no instalado (opcional, dark web). brew install tor / apt install tor"

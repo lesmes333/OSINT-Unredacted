@@ -1703,9 +1703,8 @@ class PassiveDiscovery:
     def _registro_por_rdap(self, motivo: str) -> Dict:
         """El WHOIS usa el puerto 43, que muchas redes cierran. RDAP da lo mismo por HTTPS."""
         from . import rdap
-        from .dominios_parecidos import separar
         try:
-            return {"consulta": estado.consulta(estado.OK), "fuente": "RDAP", **rdap.consultar(".".join(separar(self.domain)))}
+            return {"consulta": estado.consulta(estado.OK), "fuente": "RDAP", **rdap.consultar(self.domain)}
         except Exception as e:  # noqa: BLE001
             causa = f"WHOIS: {motivo}; RDAP: {motivo_de_red(e)}"
             log.debug(f"    [!] {causa}")

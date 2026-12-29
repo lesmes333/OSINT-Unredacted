@@ -24,6 +24,8 @@ from html import escape
 from typing import Dict, List, Optional, Tuple
 
 from . import enlaces, estado
+from .cambios_amenazas import TRAMOS_CERT, certificados as certificados_propios, tramo_cert
+from .guias import GUIAS
 from .utils import escribir_atomico
 
 # código → (orden, qué hacer, color Excel, color web, explicación para cualquiera)
@@ -46,6 +48,7 @@ ESTADOS: "OrderedDict[str, Tuple[int, str, str, str, str]]" = OrderedDict([
 ACCIONABLES = ("BORRAR", "CERT", "ARREGLAR", "REVISAR")
 PRIORIDADES = {"URGENTE": 0, "ALTA": 1, "MEDIA": 2, "BAJA": 3, "": 4}
 NOMBRE_PRIORIDAD = {"URGENTE": "Crítica", "ALTA": "Alta", "MEDIA": "Media", "BAJA": "Baja"}     # la escala de todos los Excel
+_DE_PLAZO = {"HOY": "URGENTE", "ESTA SEMANA": "ALTA", "ESTE MES": "MEDIA", "CUANDO SE PUEDA": "BAJA"}
 COLOR_PRIORIDAD = {"URGENTE": "FF7C80", "ALTA": "F8CBAD", "MEDIA": "FFE699", "BAJA": "E7E6E6"}
 ENTORNOS = {"produccion": "Producción", "desarrollo": "Pruebas / desarrollo",
             "preproduccion": "Preproducción", "": "—"}
@@ -78,6 +81,10 @@ def _dias(n) -> str:
     return "1 día" if n == 1 else f"{n} días"
 
 
+def _dentro_de(n) -> str:
+    return "hoy" if n == 0 else f"en {_dias(n)}"
+
+
 def _cuenta(n: int, uno: str, varios: str) -> str:
     return f"{n} {uno if n == 1 else varios}"
 
@@ -90,12 +97,14 @@ def _mayus(s: str) -> str:
 # ============================================================
 # Certificado de un nombre
 # ============================================================
-def certificado(a: Dict) -> Dict:
-    """Estado del certificado en palabras: {tipo, texto, caduca, dias, cn, emisor}."""
+def certificado(a: Dict, propio: bool = False) -> Dict:
+    """Estado del certificado en palabras: {tipo, texto, caduca, dias, cn, emisor}.
+
+    `propio`: lo renovamos nosotros, así que cuenta como «pronto» desde que hay tarea de renovarlo."""
     t = a.get("tls") or {}
     out = {"tipo": "", "texto": "—", "caduca": _fecha(t.get("caduca_el", "")),
            "dias": t.get("dias_restantes"), "cn": t.get("cn", ""), "emisor": t.get("emisor", ""),
-           "cubre": t.get("cubre_nombre"), "host": a.get("host", "")}
+           "cubre": t.get("cubre_nombre"), "host": a.get("host", ""), "propio": propio}
     if not a.get("resuelve"):
         return dict(out, caduca="", dias=None)
     if not t.get("comprobado"):
@@ -105,8 +114,8 @@ def certificado(a: Dict) -> Dict:
     if prob.startswith("caducado"):
         return dict(out, tipo="caducado",
                     texto=f"CADUCADO hace {_dias(dias)} ({out['caduca']})" if dias is not None else "CADUCADO")
-    if prob.startswith("caduca en"):
-        return dict(out, tipo="pronto", texto=f"Caduca en {_dias(dias)} ({out['caduca']})")
+    if prob.startswith("caduca ") or not prob and propio and tramo_cert(dias, out["emisor"]):
+        return dict(out, tipo="pronto", texto=f"Caduca {_dentro_de(dias)} ({out['caduca']})")
     if "no cubre" in prob:
         return dict(out, tipo="no_cubre", texto=f"No vale para este nombre (es de {t.get('cn') or 'otro nombre'})")
     if "sin tls" in prob or "sin respuesta" in prob:
@@ -145,6 +154,20 @@ _REVISAR = (
 )
 
 
+def _prioridad_cert(c: Dict) -> str:
+    """La misma prisa que lleva la tarea de Sistemas (recomendaciones._de_certificados): si cada
+    informe pone la suya, el mismo certificado sale «Crítica» en uno y «Alta» en otro."""
+    if c["tipo"] == "caducado":
+        reciente = c["dias"] is not None and -c["dias"] <= TRAMOS_CERT[0][0]
+        plazo = "ESTE MES" if not c.get("vivo", True) else "HOY" if reciente else GUIAS["cert_caducado"]["plazo"]
+    elif c["tipo"] == "pronto":
+        tramo = tramo_cert(c["dias"], c["emisor"])
+        plazo = next((p for tope, _, p in TRAMOS_CERT if tope == tramo), GUIAS["cert_por_caducar"]["plazo"])
+    else:
+        plazo = GUIAS["cert_cadena"]["plazo"]
+    return _DE_PLAZO[plazo]
+
+
 def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, str]:
     """(código, en pocas palabras, qué hacer, prioridad)."""
     motivo = x.get("motivo", "") or ""
@@ -153,6 +176,9 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
     prod = (a.get("entorno_info") or {}).get("entorno", "") == "produccion"
     est = a.get("estado_web", "")
     detalle = a.get("estado_web_detalle", "") or ""
+
+    if cat in ("ok", "migrados") and cert["propio"] and cert["tipo"] in ("caducado", "pronto") and not _de_otro(cert):
+        return "CERT", _frase_cert(cert), _accion_cert(cert), _prioridad_cert(cert)
 
     if cat in ("inactivos", "sin_comprobar"):       # en los JSON de antes iban juntos
         if "sin a/aaaa" in m:
@@ -196,7 +222,7 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
         if "ip privada" in m:
             return ("ARREGLAR", f"Publica en Internet una dirección de la red interna ({x.get('ip', '')}). "
                     "No funciona desde fuera y enseña cómo está numerada la red.",
-                    "Mover el registro al DNS interno o borrarlo del DNS público.", "ALTA" if prod else "MEDIA")
+                    "Mover el registro al DNS interno o borrarlo del DNS público.", _DE_PLAZO[GUIAS["ip_privada_dns"]["plazo"]])
         frases, que = [], []
         if est in ("caido", "backend_apagado") or "servicio caído" in m or "sin backend activo" in m:
             frases.append(f"El servicio no responde ({detalle or 'error del servidor'}).")
@@ -204,15 +230,16 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
         if "sin https" in m:
             frases.append("Solo funciona sin cifrar (HTTP): no tiene HTTPS.")
             que.append("Publicarlo por HTTPS con un certificado.")
+        prioridad = "ALTA" if prod else "MEDIA"
         if cert["tipo"] in ("caducado", "pronto", "no_cubre", "otro"):
             frases.append(_frase_cert(cert))
             que.append(_accion_cert(cert))
-        if frases and (len(frases) > 1 or cert["tipo"] not in ("caducado", "pronto", "no_cubre", "otro")):
-            return "ARREGLAR", " ".join(frases), " ".join(que), "ALTA" if prod else "MEDIA"
-        if frases:  # solo el certificado
-            urgente = cert["tipo"] == "caducado" and prod or (cert["tipo"] == "pronto" and (cert["dias"] or 99) <= 15)
-            return "CERT", frases[0], que[0], "URGENTE" if urgente else ("ALTA" if prod else "MEDIA")
-        return "ARREGLAR", _mayus(motivo), accion, "ALTA" if prod else "MEDIA"
+            if len(frases) == 1:
+                return "CERT", frases[0], que[0], _prioridad_cert(cert)
+            prioridad = min(prioridad, _prioridad_cert(cert), key=PRIORIDADES.get)
+        if frases:
+            return "ARREGLAR", " ".join(frases), " ".join(que), prioridad
+        return "ARREGLAR", _mayus(motivo), accion, prioridad
 
     if cat == "revisar":
         frases = [frase for clave, frase in _REVISAR if clave in m]
@@ -240,7 +267,9 @@ def _veredicto(cat: str, x: Dict, a: Dict, cert: Dict) -> Tuple[str, str, str, s
         frase = "En uso: redirige a otra página nuestra."
     else:
         titulo = re.search(r"\((.+)\)", motivo)
-        frase = "En uso y funcionando" + (f" («{titulo.group(1).strip()}»)." if titulo and est == "ok" else ".")
+        titulo = titulo.group(1).strip() if titulo and est == "ok" else ""
+        frase = f"En uso: contesta {titulo}." if re.match(r"HTTP 4\d\d\b", titulo) else \
+            "En uso y funcionando" + (f" («{titulo}»)." if titulo else ".")
     return "OK", frase, "Nada.", ""
 
 
@@ -277,7 +306,7 @@ def _frase_cert(c: Dict) -> str:
             + " Los navegadores avisan de «sitio no seguro»." \
             + (f" Ya hay uno nuevo (hasta el {c['nuevo']}) en otros servidores, pero en este no se ha cambiado." if c.get("nuevo") else "")
     if c["tipo"] == "pronto":
-        return f"El certificado caduca el {c['caduca']} (en {_dias(c['dias'])})." \
+        return f"El certificado caduca el {c['caduca']} ({_dentro_de(c['dias'])})." \
             + (f" Ya hay uno nuevo (hasta el {c['nuevo']}) en otros servidores, pero en este no se ha cambiado." if c.get("nuevo") else "")
     if "cadena incompleta" in c["texto"].lower():
         return (("El certificado es válido" + (f" hasta el {c['caduca']}" if c["caduca"] else "") + ": no es un problema de fecha. ")
@@ -394,15 +423,21 @@ def construir(inventario: Dict, higiene: Dict, dominio: str = "", expuestos: Opt
     parcial = "" if consulta.get("estado") == estado.OK else consulta.get("motivo") or "la comprobación no fue completa"
     nuevos_cert: Dict[str, str] = {}
     for t in sorted((a.get("tls") or {} for a in por_host.values()), key=lambda t: t.get("caduca_el") or ""):
-        if t.get("cn") and (t.get("dias_restantes") or 0) > 30:
+        if t.get("cn") and (t.get("dias_restantes") or 0) > TRAMOS_CERT[-1][0]:
             nuevos_cert[t["cn"]] = _fecha(t["caduca_el"])
+    propios = {h for c in certificados_propios({**inventario, "dominio": inventario.get("dominio") or dominio}) for h in c["hosts"]}
+    # La prisa es del certificado: con que un nombre vivo lo sirva, corre en todos.
+    vivos = {(t.get("cn"), t.get("caduca_el")) for a in por_host.values() if a.get("estado_web") != "sin_backend"
+             for t in [a.get("tls") or {}]}
     filas: List[Dict] = []
     for cat, lista in (higiene.get("acciones") or {}).items():
         if cat == "inventariar":
             continue
         for x in lista:
             a = por_host.get(x["host"], {})
-            cert = completar_cert(certificado(a), nuevos_cert, expuestos)
+            tls = a.get("tls") or {}
+            cert = completar_cert(certificado(a, x["host"] in propios), nuevos_cert, expuestos)
+            cert["vivo"] = (tls.get("cn"), tls.get("caduca_el")) in vivos
             codigo, frase, que, prioridad = _veredicto(cat, x, a, cert)
             if x.get("en_uso"):
                 # Confirmado en uso por la casa: fuera cualquier «o borrar el registro».
@@ -429,7 +464,8 @@ def construir(inventario: Dict, higiene: Dict, dominio: str = "", expuestos: Opt
                 "nuevo": "Sí" if x["host"] in nuevos and hay_anterior else "",
                 "primera_vez": _fecha((a.get("primera_vez") or "")[:10]),
                 "fuentes": ", ".join(a.get("fuentes") or []),
-                "tecnico": x.get("motivo", ""),
+                # Lo que funciona trae de motivo «ok»: si aun así hay que cambiarle el certificado, lo cuenta la nota.
+                "tecnico": codigo == "CERT" and cat in ("ok", "migrados") and x.get("nota") or x.get("motivo", ""),
                 "tercero": bool(a.get("es_tercero")),
                 "certeza": ("" if codigo != "BORRAR" else
                             "Seguro: el destino ya no existe" if a.get("cname_colgante")
@@ -475,7 +511,7 @@ def grupos_certificado(filas: List[Dict]) -> List[Dict]:
         g["donde"] = ", ".join(d for d, _ in g["donde"].most_common(3))
         g["frase"] = (f"El certificado «{g['cn']}» "
                       + (f"caducó el {g['caduca']} (hace {_dias(g['dias'])})" if g["tipo"] == "caducado"
-                         else f"caduca el {g['caduca']} (en {_dias(g['dias'])})")
+                         else f"caduca el {g['caduca']} ({_dentro_de(g['dias'])})")
                       + f". Lo usan {len(g['hosts'])} nombres"
                       + (": cuando caduque, todos darán error de seguridad a la vez." if g["tipo"] == "pronto"
                          else ": todos dan ya error de seguridad."))
@@ -503,7 +539,7 @@ def inventario_certificados(filas: List[Dict]) -> List[Dict]:
     for g in out.values():
         d = g["dias"]
         g["estado"] = ("CADUCADO" if d is not None and d < 0 else
-                       "Caduca pronto" if d is not None and d <= 30 else "Válido")
+                       "Caduca pronto" if tramo_cert(d, g["emisor"]) else "Válido")
         g["donde"] = ", ".join(x for x, _ in g["donde"].most_common(3))
         g["dominios"] = ", ".join(sorted(g["dominios"]))
     return sorted(out.values(), key=lambda g: g["dias"] if g["dias"] is not None else 9999)
@@ -604,7 +640,7 @@ def resumen(filas: List[Dict]) -> Dict:
                   f"{_cuenta(vivos, 'existe', 'existen')} hoy en el DNS y "
                   f"{_cuenta(total['NO_EXISTE'], 'ya estaba borrado', 'ya estaban borrados')}."
                   + (f" De {mudos} no se sabe si {'existe' if mudos == 1 else 'existen'}: el DNS no contestó." if mudos else ""))
-    por_caducar = sum(len(g["hosts"]) for g in grupos if g["tipo"] == "pronto")
+    por_caducar = sum(1 for f in filas if f["codigo"] == "CERT" and f["cert"]["tipo"] == "pronto" and not _de_otro(f["cert"]))
     frases.append(f"{_cuenta(total['OK'] + total['MIGRADO'] + por_caducar, 'funciona', 'funcionan')} hoy con normalidad"
                   + (f" ({_cuenta(total['MIGRADO'], 'de ellos ya redirige', 'de ellos ya redirigen')} al dominio nuevo)."
                      if total["MIGRADO"] else "."))
@@ -620,10 +656,10 @@ def resumen(filas: List[Dict]) -> Dict:
         for g in grupos:
             partes.append(f"el certificado «{g['cn']}» "
                           + (f"caducó el {g['caduca']}" if g["tipo"] == "caducado"
-                             else f"caduca el {g['caduca']} (en {_dias(g['dias'])})")
+                             else f"caduca el {g['caduca']} ({_dentro_de(g['dias'])})")
                           + f" y lo usan {len(g['hosts'])} nombres")
         if cert_sueltos:
-            partes.append(f"{_cuenta(cert_sueltos, 'nombre', 'nombres')} con su propio problema de certificado")
+            partes.append(f"{_cuenta(cert_sueltos, 'nombre', 'nombres')} con un certificado propio que renovar o corregir")
         frases.append("Certificados: " + "; ".join(partes) + ".")
     if total["ARREGLAR"]:
         frases.append(f"{_cuenta(total['ARREGLAR'], 'servicio en uso tiene', 'servicios en uso tienen')} un fallo que arreglar.")
@@ -709,7 +745,7 @@ _JS = """
 def _fila_html(f: Dict, grupo: bool = False) -> str:
     codigo = f["codigo"]
     color = ESTADOS[codigo][3]
-    pri = f"<br><span class='m-pri {escape(f['prioridad'])}'>{escape(f['prioridad'])}</span>" if f.get("prioridad") else ""
+    pri = f"<br><span class='m-pri {escape(f['prioridad'])}'>{escape(NOMBRE_PRIORIDAD[f['prioridad']])}</span>" if f.get("prioridad") else ""
     tecnico = ""
     extra = " · ".join(x for x in (
         ("Detalle técnico: " + f["tecnico"]) if f.get("tecnico") else "",

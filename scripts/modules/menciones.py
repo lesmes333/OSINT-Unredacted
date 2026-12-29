@@ -5,7 +5,7 @@ from typing import Dict, List, Tuple
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-from .ioc_extractor import ocultar_credenciales, recortar_tapado
+from .ioc_extractor import CLAVE_OCULTA, ocultar_credenciales, recortar_tapado
 
 
 def marca_de(domain: str) -> str:
@@ -62,8 +62,8 @@ def _prefijo_de_volcado(texto: str, ini: int, fin: int) -> bool:
     return bool(_RE_PREFIJO_DUDOSO.search(antes) and _RE_EXTENSION_VOLCADO.match(texto, fin))
 
 
-def _buscar_variante(texto: str, variante: str) -> int:
-    """Posición de la primera mención REAL de la variante en el texto, o -1.
+def _buscar_variante(texto: str, variante: str, desde: int = 0, hasta: int = None) -> int:
+    """Posición de la primera mención REAL de la variante en el texto (o en ese tramo), o -1.
 
     Una coincidencia por subcadena no vale: «acme» puede casar dentro de una
     imagen en base64 («…es1aAcmeTqdhwa…») y dar un CRÍTICO sin haber nada. Se exige que la variante sea una palabra completa
@@ -79,8 +79,11 @@ def _buscar_variante(texto: str, variante: str) -> int:
     patron = re.compile(f"{antes}{re.escape(variante)}(?![{letras}])", re.IGNORECASE)
     es_dominio = bool(_RE_ES_DOMINIO.fullmatch(variante))
     es_correo = bool(_RE_ES_CORREO.fullmatch(variante))
-    for m in patron.finditer(texto):
+    hasta = len(texto) if hasta is None else hasta
+    for m in patron.finditer(texto, desde, hasta + 1):      # uno más: ver qué letra sigue a la última
         ini, fin = m.start(), m.end()
+        if fin > hasta:
+            break
         if es_dominio:                     # el dominio de otro que contiene el nuestro
             if _RE_SIGUE_DOMINIO.match(texto, fin):
                 continue
@@ -221,12 +224,33 @@ def extracto_seguro(texto: str, variante: str, antes: int = 100, ancho: int = 25
 
     Se tapa ANTES de recortar: al revés, el corte podía dejar «…me.com:clave» sin el
     principio del correo y la contraseña salía entera."""
-    tapado, _ = ocultar_credenciales(re.sub(r"\s+", " ", texto or "").strip())
+    # Primero con sus saltos y tabuladores, que son los que separan las columnas de un volcado.
+    tapado, _ = ocultar_credenciales(re.sub(r"\s+", " ", ocultar_credenciales(texto or "")[0]).strip())
+
+    def _recorte(desde: int) -> Tuple[str, bool]:
+        ini = 0 if desde + len(variante) <= ancho else max(0, desde - antes)
+        return recortar_tapado(tapado, ini, ini + ancho)
+
     pos = _buscar_variante(tapado, variante)
-    if pos < 0:
-        pos = max(0, tapado.lower().find(variante.lower()))
-    ini = 0 if pos + len(variante) <= ancho else max(0, pos - antes)
-    return recortar_tapado(tapado, ini, ini + ancho)
+    primero = _recorte(pos if pos >= 0 else max(0, tapado.lower().find(variante.lower())))
+    # La primera mención puede ser charla y la credencial ir más abajo, en el mismo mensaje.
+    # Se busca alrededor de cada contraseña: recorrer todas las menciones de una lista larga tardaba medio minuto.
+    for m in re.finditer(CLAVE_OCULTA, tapado) if pos >= 0 and not primero[1] else ():
+        otra, hasta = max(pos, m.start() - ancho + antes), m.end() + antes
+        while (otra := _buscar_variante(tapado, variante, otra + 1, hasta)) >= 0:
+            if (mejor := _recorte(otra))[1]:
+                return mejor
+    return primero
+
+
+TOPE_LECTURA = 200      # menciones que se leen de una página; más es una página hecha para colgar el programa
+TOPE_LISTA = 25         # las que se guardan, sin contar las que llevan contraseña
+
+
+def primero_las_claves(hits: List[Dict], tope: int = TOPE_LISTA) -> List[Dict]:
+    """Los resultados que se guardan: todos los que llevan contraseña y, si caben, los demás."""
+    con = [h for h in hits if h.get("incluye_contrasena")]
+    return con + [h for h in hits if not h.get("incluye_contrasena")][:max(0, tope - len(con))]
 
 
 # HTML permite no cerrar estas etiquetas: la siguiente las cierra. {etiqueta: (a cuáles cierra, dónde deja de mirar)}
@@ -289,7 +313,7 @@ def _extract_hits(html: str, variants: List[str], fuente: str,
 
     De cada mención se guarda solo el bloque más interior que la contiene: antes
     un único hilo salía hasta cinco veces, una por cada <div> que lo envolvía."""
-    hits = []
+    hits, vistos = [], set()
     soup = abrir_pagina(html)
     for el in soup.find_all(["script", "style"]):
         el.decompose()
@@ -305,8 +329,9 @@ def _extract_hits(html: str, variants: List[str], fuente: str,
                 casan.append((el, text))
         ids = {id(el) for el, _ in casan}
         for el, text in casan:
-            if any(id(h) in ids for h in el.find_all(_BLOQUES)):
+            if id(el) in vistos or any(id(h) in ids for h in el.find_all(_BLOQUES)):
                 continue
+            vistos.add(id(el))
             extracto, clave = extracto_seguro(text, variant)
             hits.append({
                 "fuente":   fuente,
@@ -316,6 +341,6 @@ def _extract_hits(html: str, variants: List[str], fuente: str,
                 "incluye_contrasena": clave,
                 "via_tor":  via_tor,
             })
-            if len(hits) >= 5:
-                return hits
-    return hits
+            if len(hits) >= TOPE_LECTURA:
+                return primero_las_claves(hits)
+    return primero_las_claves(hits)

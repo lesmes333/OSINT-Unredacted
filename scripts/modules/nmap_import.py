@@ -20,6 +20,7 @@ No hace peticiones de red: solo interpreta ficheros.
 from __future__ import annotations
 
 import glob
+import ipaddress
 import os
 import re
 import time
@@ -28,10 +29,11 @@ from typing import Dict, List, Optional, Tuple
 
 try:
     from .asset_inventory import PORT_CATALOG
-    from .utils import get_logger
+    from .utils import get_logger, leer_json
     log = get_logger()
 except Exception:  # noqa: BLE001  (uso suelto, fuera del paquete)
     import logging
+    from utils import leer_json
     PORT_CATALOG = {}
     log = logging.getLogger("osint")
 
@@ -203,18 +205,34 @@ def criticidad_puerto(puerto: int, proto: str, servicio: str = "",
 # informe no dependa de que alguien lo recuerde.
 # Son datos de la organización (IPs propias): viven en `confirmaciones_nmap.json`
 # (o la ruta de CONFIRMACIONES_NMAP), que está en .gitignore. Formato en
-# confirmaciones_nmap.example.json.
+# confirmaciones_nmap.example.json. Una fila mal escrita se avisa y no anula las demás:
+# perderlas en silencio baja a «desconocido» un servicio crítico ya confirmado.
 def _cargar_confirmaciones() -> Dict[Tuple[str, str, int], dict]:
-    import json
     raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     ruta = os.getenv("CONFIRMACIONES_NMAP") or os.path.join(raiz, "confirmaciones_nmap.json")
     try:
-        with open(ruta, encoding="utf-8") as fh:
-            filas = json.load(fh)
-        return {(f["ip"], f.get("proto", "tcp"), int(f["puerto"])):
-                {k: v for k, v in f.items() if k not in ("ip", "proto", "puerto")} for f in filas}
-    except (OSError, ValueError, KeyError, TypeError):
+        filas = leer_json(ruta)
+        if not isinstance(filas, list):
+            raise ValueError("tiene que ser una lista, entre corchetes, como la del ejemplo")
+    except FileNotFoundError:
+        if os.getenv("CONFIRMACIONES_NMAP"):
+            log.warning("   [!] CONFIRMACIONES_NMAP: no existe %s; no se usa ninguna confirmación", ruta)
         return {}
+    except (OSError, ValueError) as e:
+        log.warning("   [!] confirmaciones_nmap.json no se puede leer (%s): no se usa ninguna confirmación", e)
+        return {}
+    out = {}
+    for n, f in enumerate(filas, 1):
+        try:
+            clave = (str(ipaddress.ip_address(f["ip"].strip())), str(f.get("proto") or "tcp").lower(), int(f["puerto"]))
+            if clave[1] not in ("tcp", "udp") or not 0 < clave[2] < 65536:
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            log.warning("   [!] confirmaciones_nmap.json: la fila %d no se usa: necesita «ip», «puerto» (solo el número) "
+                        "y, si no es tcp, «proto»", n)
+            continue
+        out[clave] = {k: v for k, v in f.items() if k not in ("ip", "proto", "puerto")}
+    return out
 
 
 CONFIRMACIONES: Dict[Tuple[str, str, int], dict] = _cargar_confirmaciones()

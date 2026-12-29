@@ -6,6 +6,27 @@ import requests
 
 REGISTRO = "https://data.iana.org/rdap/dns.json"
 
+# Terminaciones de dos etiquetas (com.uy, gob.pa, ac.uk). Las de la primera lista las usan casi
+# todos los países; las demás solo cuentan donde existen, porque «web.es» o «go.es» son dominios normales.
+_DE_CUALQUIER_PAIS = {"com", "org", "net", "edu", "gob", "gov", "gub", "gouv", "gv", "mil", "nom", "co", "ac"}
+_DE_ALGUNOS = {"uk": "ltd plc me sch nhs police", "jp": "ne or go ad ed gr lg", "kr": "ne or go re pe",
+               "id": "go or web sch my biz", "th": "go or in mi", "at": "or", "cr": "or go fi ed sa", "ke": "or ne go me sc",
+               "tz": "or ne go", "ug": "or ne go sc", "ci": "or go", "tr": "web gen bel", "ve": "web info", "do": "web",
+               "bo": "web", "pk": "web", "za": "web law", "br": "adv app art blog dev eco eng ind med tec tur", "pl": "info biz",
+               "fr": "asso", "il": "muni", "nz": "gen geek school", "au": "id asn", "in": "firm gen ind res"}
+
+
+def es_terminacion(nombre: str) -> bool:
+    """¿Es «com.uy» o «ac.uk»? Debajo registra cada uno el suyo: no es el dominio de nadie."""
+    segundo, _, pais = nombre.strip().lower().rstrip(".").partition(".")
+    return len(pais) == 2 and (segundo in _DE_CUALQUIER_PAIS or segundo in _DE_ALGUNOS.get(pais, "").split())
+
+
+def registrable(nombre: str) -> str:
+    """El dominio que se registró: app.ejemplo.com.uy → ejemplo.com.uy; app.ejemplo.com → ejemplo.com."""
+    partes = nombre.strip().lower().rstrip(".").split(".")
+    return ".".join(partes[-3 if es_terminacion(".".join(partes[-2:])) else -2:])
+
 
 def servidores() -> Dict[str, str]:
     """{terminación: URL} del registro oficial, según IANA."""
@@ -34,7 +55,12 @@ def consultar(dominio: str) -> Dict:
     base = servidores().get(dominio.rsplit(".", 1)[-1].lower())
     if not base:
         raise LookupError("esa terminación no publica RDAP")
-    r = requests.get(f"{base}/domain/{dominio}", timeout=15, headers={"Accept": "application/rdap+json"})
+    # Primero el nombre tal cual: no se conocen todas las terminaciones y, al recortar, se podría preguntar por
+    # una de ellas. De un subdominio el registro no sabe nada (404, o 400 si no lo admite) y se pasa al suyo.
+    for nombre in dict.fromkeys((dominio, registrable(dominio))):
+        r = requests.get(f"{base}/domain/{nombre}", timeout=15, headers={"Accept": "application/rdap+json"})
+        if r.status_code not in (400, 404):
+            break
     if r.status_code == 404:
         raise LookupError("el registro no conoce ese dominio")
     r.raise_for_status()

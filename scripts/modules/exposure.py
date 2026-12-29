@@ -42,6 +42,7 @@ import requests
 from . import estado
 from .tor_utils import motivo_de_red
 from .utils import get_logger, make_session, ocultar_secretos, run_named_parallel, run_parallel
+from .vigilancia import _num
 
 log = get_logger()
 
@@ -56,7 +57,7 @@ MALTIVERSE      = "https://api.maltiverse.com"
 # y el escaneo continúa con lo que haya: ninguna capa lenta (Tor/.onion) cuelga
 # la fase. Configurable con EXPOSURE_BUDGET_S. Debe ser mayor que DARKWEB_BUDGET_S
 # (con margen: la capa 6 todavía reintenta Hudson Rock al terminar las demás fuentes).
-EXPOSURE_BUDGET_S = float(os.getenv("EXPOSURE_BUDGET_S", "360"))
+EXPOSURE_BUDGET_S = _num("EXPOSURE_BUDGET_S", 360)
 
 NIVELES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 

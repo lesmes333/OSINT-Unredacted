@@ -46,8 +46,9 @@ from typing import Dict, List, Optional, Sequence
 
 from . import estado
 from .asset_inventory import resolve_host
+from .cambios_amenazas import certificados, tramo_cert
 from .diffing import _momento
-from .dns_zone import DnsZone
+from .dns_zone import DnsZone, find_zone_file
 from .report_util import cifra
 from .utils import escribir_atomico, get_logger, run_parallel
 
@@ -331,10 +332,12 @@ def cruzar_con_zona(activos: List[Dict], zone: Optional[DnsZone], fuentes: Dict[
         "en_zona": len(hosts_zona),
         "comodines": [w["name"] + " " + w["type"] + " → " + ", ".join(w["values"]) for w in zone.wildcards],
         "zona_no_resuelve": [],      # registro en la zona que en vivo no resuelve
+        "zona_sin_comprobar": [],    # el DNS no contestó por él, o no se le preguntó
         "zona_discrepa": [],         # la zona dice X, en vivo se ve Y
         "solo_en_zona": [],          # ninguna fuente externa lo conoce
         "fuera_de_zona_vivos": [],   # descubiertos, resuelven, pero no están en la zona
         "fuera_de_zona_muertos": [], # descubiertos, no resuelven, no están en la zona (restos)
+        "fuera_de_zona_sin_comprobar": [],
     })
     for fqdn, recs in sorted(hosts_zona.items()):
         esperado = zone.expected(fqdn)
@@ -343,8 +346,10 @@ def cruzar_con_zona(activos: List[Dict], zone: Optional[DnsZone], fuentes: Dict[
         destino = ", ".join(esperado["ips"] + esperado["cnames"] + esperado["alias"])
         fila = {"host": fqdn, "tipo": tipos, "destino_zona": destino}
         if a is None or not (a.get("resuelve") or a.get("cnames")):
-            fila["detalle"] = (a or {}).get("estado_dns", "sin datos")
-            out["zona_no_resuelve"].append(fila)
+            est = a.get("estado_dns", "") if a else "sin datos"
+            mudo = est in ("sin_respuesta", "sin datos")
+            fila["detalle"] = {"sin_respuesta": "el DNS no contestó", "sin datos": "no se llegó a preguntar"}.get(est, est)
+            out["zona_sin_comprobar" if mudo else "zona_no_resuelve"].append(fila)
         else:
             vivo_ips = {_ip_normal(i) for i in a.get("ips", []) + a.get("ipv6", [])}
             vivo_cn = {c.lower().rstrip(".") for c in a.get("cnames", [])}
@@ -366,7 +371,7 @@ def cruzar_con_zona(activos: List[Dict], zone: Optional[DnsZone], fuentes: Dict[
                 "host": h, "destino": " ".join(a.get("ips", [])) or ("CNAME → " + a["cnames"][0]),
                 "proveedor": a.get("proveedor", "")})
         else:
-            out["fuera_de_zona_muertos"].append(h)
+            out["fuera_de_zona_sin_comprobar" if a.get("estado_dns") == "sin_respuesta" else "fuera_de_zona_muertos"].append(h)
     return out
 
 
@@ -762,6 +767,12 @@ def clasificar(activos: List[Dict], infra_configurada: bool,
             est_web + (f" ({a.get('estado_web_detalle', '')[:50]})" if a.get("estado_web_detalle") else ""))))
     if en_uso:
         borrar = _respetar_en_uso(borrar, arreglar, revisar, migrados, en_uso, ok)
+    # Hoy funcionan, pero ya hay tarea de renovarles el certificado: que «OK» no parezca decir lo contrario.
+    caducan = {h: c["caduca_el"] for c in certificados({"activos": activos, "dominios_propios": list(propios)})
+               if tramo_cert(c["dias"], c["emisor"]) for h in c["hosts"]} if propios else {}
+    for x in ok + migrados:
+        if x["host"] in caducan:
+            x["nota"] = "; ".join(filter(None, (x.get("nota"), f"hay que renovar su certificado, caduca el {caducan[x['host']]}")))
     return {"borrar": borrar, "arreglar": arreglar, "revisar": revisar, "migrados": migrados,
             "ok": ok, "inactivos": inactivos, "sin_comprobar": sin_comprobar, "inventariar": list(propias.values())}
 
@@ -825,11 +836,13 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
              infra_configurada: bool = False, dominios_propios: Sequence[str] = (),
              base: str = "", declarados: Optional[Dict[str, List[str]]] = None,
              en_uso: Optional[Dict[str, str]] = None,
-             comodines: Optional[Dict[str, List[str]]] = None) -> Dict:
+             comodines: Optional[Dict[str, List[str]]] = None, ruta_zona: str = "") -> Dict:
     """Construye el análisis de higiene DNS completo (dict serializable).
 
     `base`: inventario (JSON o carpeta de escaneo) contra el que comparar; si
     no se indica, el último de otro día.
+
+    `ruta_zona`: el fichero de donde tenía que salir `zone`; si no se indica, el de siempre.
     """
     activos = inventario.get("activos", []) or []
     fuentes = fuentes or {}
@@ -843,6 +856,9 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
     comparativa = comparar_con_anterior(activos, output_dir, domain, excluir_dir=scan_dir,
                                         fecha_actual=fecha_actual, base=base)
     zona = cruzar_con_zona(activos, zone, fuentes)
+    sin_leer = "" if zone else os.path.basename(ruta_zona or find_zone_file(domain) or "")
+    if sin_leer:        # hay fichero y no hay zona: no es lo mismo que no haberla exportado
+        zona["ilegible"] = sin_leer
     resumen = {
         "total": len(activos),
         "resuelven": sum(1 for a in activos if a.get("resuelve")),
@@ -875,6 +891,8 @@ def analizar(inventario: Dict, domain: str, output_dir: str, scan_dir: str,
         motivos.append("sin barrido de puertos: ningún huérfano se propone para borrar")
     if declarados is None:
         motivos.append("sin consultar el código de la organización: ningún huérfano se propone para borrar")
+    if sin_leer:
+        motivos.append(f"no se pudo leer la zona DNS ({sin_leer})")
     consulta = estado.consulta(estado.PARCIAL if motivos else estado.OK, "; ".join(motivos))
     return {"status": "success", "dominio": domain, "dominios_propios": propios, "consulta": consulta,
             "resumen": resumen, "acciones": acciones,
@@ -1016,6 +1034,9 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
         L.append(f"  Registros de la zona que NO resuelven en vivo            : {len(zona['zona_no_resuelve'])}")
         for x in zona["zona_no_resuelve"]:
             L.append(f"      {x['host']:<42} {x['tipo']:<7} zona → {x['destino_zona']}   ({x.get('detalle', '')})")
+        L.append(f"  Registros de la zona SIN COMPROBAR (no se sabe)          : {len(zona['zona_sin_comprobar'])}")
+        for x in zona["zona_sin_comprobar"]:
+            L.append(f"      {x['host']:<42} {x['tipo']:<7} zona → {x['destino_zona']}   ({x['detalle']})")
         L.append(f"  Registros cuya resolución en vivo DISCREPA de la zona    : {len(zona['zona_discrepa'])}")
         for x in zona["zona_discrepa"]:
             L.append(f"      {x['host']:<42} {x['tipo']:<7} zona → {x['destino_zona']}   {x.get('detalle', '')}")
@@ -1028,6 +1049,13 @@ def escribir_txt(analisis: Dict, scan_dir: str, domain: str, stamp: str,
         L.append(f"  Descubiertos, muertos y fuera de la zona (restos CT)     : {len(zona['fuera_de_zona_muertos'])}")
         for x in zona["fuera_de_zona_muertos"]:
             L.append(f"      {x}")
+        if zona["fuera_de_zona_sin_comprobar"]:
+            L.append(f"  Descubiertos, fuera de la zona y SIN COMPROBAR           : {len(zona['fuera_de_zona_sin_comprobar'])}")
+            L += [f"      {x}" for x in zona["fuera_de_zona_sin_comprobar"]]
+    elif zona.get("ilegible"):
+        L.append(f"ZONA DNS AUTORITATIVA: SIN COMPARAR. El fichero {zona['ilegible']} no se pudo leer:")
+        L.append("revisa que sea la exportación de este dominio (ver dns_zones/README.md).")
+        L.append(sub)
     else:
         L.append("ZONA DNS AUTORITATIVA: no cargada. Exporta la zona de Route 53 a dns_zones/<dominio>.json")
         L.append("para que cada registro se compruebe uno a uno (ver dns_zones/README.md).")

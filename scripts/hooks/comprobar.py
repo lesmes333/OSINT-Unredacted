@@ -46,7 +46,7 @@ _PROHIBIDOS = re.compile(
 _PERMITIDOS = re.compile(r"\.example(\.[a-z]+)?$|(^|/)dns_zones/README\.md$", re.I)
 
 _SECRETOS = (
-    ("clave privada", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
+    ("clave privada", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----")),
     ("clave de AWS", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("clave de API de Google", re.compile(r"\bAIza[0-9A-Za-z_-]{35}")),
     ("token de GitHub", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")),  # privado:permitir
@@ -97,7 +97,7 @@ _POSIX = {"[:space:]": r"\s", "[:digit:]": r"\d", "[:alpha:]": "a-zA-Z", "[:alnu
 def cargar_lista(ruta: str) -> List[Tuple[int, "re.Pattern"]]:
     """[(nº de línea, expresión)]. El nº permite avisar sin escribir el término."""
     try:
-        with open(ruta, encoding="utf-8") as fh:
+        with open(ruta, encoding="utf-8-sig") as fh:     # con BOM, el primer término no casaría nunca
             lineas = fh.read().splitlines()
     except FileNotFoundError:
         raise Error(f"falta {LISTA} en la raíz del repositorio. Copia el de otro equipo, o créalo con un término "

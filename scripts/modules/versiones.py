@@ -70,8 +70,9 @@ def objetivo(programa: str, version: str, cache: Dict, hoy: Optional[str] = None
     el cambio pequeño); si no, la última de la rama estable más nueva."""
     f = _ficha(programa)
     hoy = hoy or dt.date.today().isoformat()
+    # «eol» es una fecha o un booleano: True es una rama acabada sin decir cuándo.
     vivas = [r for r in (cache.get(f) or {}).get("ramas") or []
-             if r.get("latest") and (r.get("eol") is False or str(r.get("eol") or "") > hoy)]
+             if r.get("latest") and (r.get("eol") is False or isinstance(r.get("eol"), str) and r["eol"] > hoy)]
     propia = [r for r in vivas if _num(version)[:len(_num(r["cycle"]))] == _num(r["cycle"])]
     if f == "nginx":            # las ramas impares son las de desarrollo
         vivas = [r for r in vivas if len(_num(r["cycle"])) > 1 and _num(r["cycle"])[1] % 2 == 0]

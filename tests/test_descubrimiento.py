@@ -997,7 +997,7 @@ class TestCorreo(unittest.TestCase):
     def test_mta_sts_dnssec_caa(self):
         mas = {(f"_mta-sts.{DOM}", "TXT"): "v=STSv1; id=1", (f"_smtp._tls.{DOM}", "TXT"): "v=TLSRPTv1; rua=mailto:a@ejemplo.com",
                (DOM, "DNSKEY"): "257 3 13 AAAA", (DOM, "CAA"): ['0 issue "ca.example"', '0 iodef "mailto:a@ejemplo.com"']}
-        c = self.analizar(self.base(mas=mas), politica=("version: STSv1\nmode: testing\n", ""))["controles"]
+        c = self.analizar(self.base(mas=mas), politica=("version: STSv1\r\nmode: testing\r\nmx: *.ejemplo.com\r\nmax_age: 86400\r\n", ""))["controles"]
         self.assertEqual([c[k]["estado"] for k in ("mta_sts", "tls_rpt", "dnssec", "caa")], ["debil", "ok", "debil", "ok"])
         self.assertEqual(c["caa"]["emisores"], ["ca.example"])
         mas[(DOM, "DS")] = "1 13 2 AA"

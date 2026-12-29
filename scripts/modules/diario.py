@@ -28,7 +28,7 @@ import json
 import os
 import re
 import time
-from typing import Dict, List
+from typing import Dict, List, Sequence
 
 import requests
 
@@ -82,10 +82,7 @@ def reputacion(ips: Dict[str, List[str]], tope: int = None) -> Dict:
     if not clave:
         return {"status": "no_api_key", "consulta": estado.consulta(estado.NO_CONFIGURADO, "falta ABUSEIPDB_API_KEY", 0, len(ips))}
     if tope is None:
-        try:
-            tope = int(os.getenv("DIARIO_ABUSE_MAX", "") or 100)
-        except ValueError:
-            tope = 100
+        tope = int(vigilancia._num("DIARIO_ABUSE_MAX", 100))
     por_ip, motivos = {}, []
     if len(ips) > tope:
         motivos.append(f"tope de {tope} IP (DIARIO_ABUSE_MAX)")
@@ -266,8 +263,9 @@ def detalle_novedades(graves: List[Dict], vig: Dict) -> List[Dict]:
 
 
 def ejecutar(dominios: List[str], output_dir: str, lista: Dict = None, usar_tor: bool = True,
-             con_telegram: bool = True) -> Dict:
-    """Ejecuta la comprobación diaria y escribe outputs/diario_<fecha>/.
+             con_telegram: bool = True, mal_escritos: Sequence[str] = ()) -> Dict:
+    """Ejecuta la comprobación diaria y escribe outputs/diario_<fecha>/. `mal_escritos`: lo que se
+    pidió y no es un dominio, para que conste en el informe.
 
     Nada de lo que mañana servirá para saber qué es nuevo (los JSON de cada dominio e
     intel.db) se graba hasta tener las novedades escritas: si la pasada muere antes, la
@@ -335,6 +333,7 @@ def ejecutar(dominios: List[str], output_dir: str, lista: Dict = None, usar_tor:
     nuevas_vig = [h for h in (vig.get("coincidencias") or []) if h.get("nueva") and h.get("verificado")]
     res = {"status": "ok", "fecha": run_ts, "destino": destino, "dominios": dominios, "cambios": unicos,
            "novedades": len(graves), "vigilancia": vig, "vigilancia_nuevas": len(nuevas_vig),
+           "mal_escritos": list(mal_escritos),
            "por_dominio": por_dominio, "segundos": round(time.time() - t0, 1),
            "novedades_detalle": detalle_novedades(graves, vig), **estado_fuentes,
            "codigo_salida": (SALIDA_CON_NOVEDADES if graves else
@@ -376,23 +375,35 @@ def _menciones_tg(ds: Dict) -> str:
     return "sin comprobar" if c == estado.NO_COMPROBADO else (f"{n} (en parte)" if c == estado.PARCIAL else str(n))
 
 
+# Nombres internos de las menciones: la huella de cada aviso sale de ellos, así que solo se traducen al enseñarlos.
+_NOMBRE_CLASE = {"telegram_hits": "Telegram", "tor_search_hits": "Buscador .onion", "paste_hits": "Paste", "forum_hits": "Foro",
+                 "ransomlook_hits": "Ransomware (RansomLook)"}
+
+
+def _legible(evidencia: str) -> str:
+    clase, dos_puntos, resto = str(evidencia).partition(": ")
+    return _NOMBRE_CLASE.get(clase, clase) + dos_puntos + resto
+
+
 def a_markdown(res: Dict) -> str:
+    md = vigilancia._md         # los títulos y las evidencias llevan texto que escribe cualquiera en un canal
+    fallos = [*(res.get("mal_escritos") or []), *(res.get("fallos") or [])]
     out = [f"# Comprobación diaria — {res['fecha']}", "",
            f"Dominios: {', '.join(res['dominios'])} · {res['segundos']} s · "
            f"**{res['novedades']} novedad(es)** respecto a la última pasada de otro día.", ""]
-    if res.get("fallos"):
-        out += ["## ⚠️ Lo que hoy NO se ha podido mirar", ""] + [f"- {f}" for f in res["fallos"]] + [""]
+    if fallos:
+        out += ["## ⚠️ Lo que hoy NO se ha podido mirar", ""] + [f"- {f}" for f in fallos] + [""]
     if res["cambios"]:
         out += ["## Qué ha cambiado", ""]
         for c in res["cambios"]:
-            out.append(f"- **[{c['severidad'].upper()}] {c['titulo']}** ({c.get('dominio', '')}; {c['categoria']}; "
+            out.append(f"- **[{c['severidad'].upper()}] {md(c['titulo'])}** ({c.get('dominio', '')}; {c['categoria']}; "
                        f"comparado con {c.get('base', '')})")
             if c.get("detalle"):
-                out.append(f"  - {c['detalle']}")
-            out += [f"  - {e}" for e in c.get("evidencia") or []]
+                out.append(f"  - {md(c['detalle'])}")
+            out += [f"  - {md(_legible(e))}" for e in c.get("evidencia") or []]
         out.append("")
     else:
-        out += ["Sin cambios en lo que se ha podido mirar (ver arriba lo que no)." if res.get("fallos")
+        out += ["Sin cambios en lo que se ha podido mirar (ver arriba lo que no)." if fallos
                 else "Sin cambios en lo que mira esta pasada.", ""]
     out += ["## Cómo está hoy", "", "| Dominio | Cuentas de clientes en infostealers | Empleados | Menciones en Telegram | IP propias denunciadas |",
             "|---|---|---|---|---|"]
@@ -420,7 +431,7 @@ def a_markdown(res: Dict) -> str:
         out += ["**Mirado solo en parte:**", ""] + [f"- {i}" for i in res["incompletas"]] + [""]
     out += ["*Esta pasada no mira subdominios, puertos, certificados, CVE, leak sites ni brechas por correo: "
             "eso sigue siendo del escaneo semanal.*", ""]
-    md = vigilancia.a_markdown(res.get("vigilancia") or {}, "Lista de vigilancia")
-    if md:
-        out += [md]
+    seccion = vigilancia.a_markdown(res.get("vigilancia") or {}, "Lista de vigilancia")
+    if seccion:
+        out += [seccion]
     return "\n".join(out)

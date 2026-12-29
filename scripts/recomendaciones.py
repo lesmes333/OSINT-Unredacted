@@ -33,6 +33,9 @@ from urllib.parse import quote
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
+if __name__ == "__main__":       # antes de importar lo demás: varios módulos leen el entorno al cargarse
+    from scripts.modules.arranque import preparar
+    preparar()
 from scripts.modules import excel_tareas, hallazgos as hz, informe_unico, recomendaciones as rec, versiones  # noqa: E402
 from scripts.modules.utils import motivo_de_red  # noqa: E402
 
@@ -271,7 +274,9 @@ def _generar(outputs: str, fecha: str, destino: str, confirmar: bool, red: bool 
         programas = [a["objeto"].rpartition(" ")[0] for a in mod["acciones"] if a["tipo"] == "software_vulnerable"]
         cache = versiones.refrescar(programas, outputs) if red and programas else versiones.leer(outputs)
         os.makedirs(destino, mode=0o700, exist_ok=True)
-        excel_tareas.escribir(excel, excel_tareas.construir(mod, recs, informes, codigo, cache))
+        excel_tareas.escribir(excel, excel_tareas.construir(mod, recs, informes, codigo, cache, apartados={
+            n: f"{h['estado']}: {h.get('motivo') or 'sin motivo'}" for h in (est or previo or hz.vacio())["hallazgos"].values()
+            if h["estado"] in hz.APARTADOS and h.get("tipo") in ("dns_borrar", "servicio_abandonado", "ip_privada_dns") for n in h.get("elementos") or []}))
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
         seg["avisos"].append(f"No se ha podido escribir el Excel de tareas ({type(e).__name__}: {motivo_de_red(e, 120)}).")
         if os.path.isfile(excel):       # el de una pasada anterior del día ya no vale

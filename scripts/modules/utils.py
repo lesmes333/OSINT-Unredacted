@@ -12,6 +12,7 @@ Incluye:
 - Validación de dominios y normalización de subdominios.
 """
 
+import json
 import logging
 import os
 import re
@@ -293,6 +294,24 @@ def leer_dominio(texto: str) -> str:
     return t
 
 
+def dominio_a_analizar(dominio: str) -> Tuple[str, str]:
+    """(dominio, aviso): qué se analiza cuando alguien pide `dominio` y qué hay que decirle ("" = nada).
+
+    Lo que se copia del navegador suele llevar www, y con él se quedaba fuera el resto del dominio.
+    Con otro subdominio puede ser a propósito: no se amplía el alcance, solo se avisa.
+    """
+    from .rdap import es_terminacion, registrable
+    avisos = []
+    sin_www = dominio.removeprefix("www.")
+    if sin_www != dominio and not es_terminacion(sin_www) and is_valid_domain(sin_www):      # www.gob.es no es gob.es
+        avisos.append(f"Se analiza {sin_www} en vez de {dominio}, para no dejar fuera los demás nombres.")
+        dominio = sin_www
+    entero = registrable(dominio)
+    if dominio != entero:
+        avisos.append(f"Solo se mira lo que cuelga de {dominio}. Si también administras {entero}, analízalo para verlo entero.")
+    return dominio, " ".join(avisos)
+
+
 _RE_ETIQUETA = re.compile(r"\w(?:[\w-]{0,61}\w)?")
 
 
@@ -327,8 +346,30 @@ print_lock = threading.Lock()
 
 
 # ============================================================
-# Escritura segura y ocultación de claves
+# Ficheros: lectura de lo escrito a mano, escritura segura y ocultación de claves
 # ============================================================
+def leer_texto(ruta: str) -> str:
+    """Lee un fichero de texto venga de donde venga.
+
+    Windows añade una marca BOM (y PowerShell guarda en UTF-16 lo que se redirige
+    con `>`): sin tratarla, el JSON no se reconocía y el primer nombre de una
+    lista llevaba un carácter invisible pegado.
+    """
+    with open(ruta, "rb") as fh:
+        crudo = fh.read()
+    if crudo.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return crudo.decode("utf-16", "replace")
+    return crudo.decode("utf-8-sig", "replace")
+
+
+def leer_json(ruta: str):
+    """Un JSON escrito a mano. Si está mal, el ValueError dice en qué línea mirar."""
+    try:
+        return json.loads(leer_texto(ruta))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"no es un JSON válido, mira la línea {e.lineno} o la anterior") from None
+
+
 def escribir_atomico(ruta: str, contenido, modo: int = 0o600) -> None:
     """Escribe un fichero entero o no lo toca.
 

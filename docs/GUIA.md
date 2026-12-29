@@ -65,21 +65,24 @@ python -m scripts.modules.salud
 
 ```bash
 python main.py                                  # pregunta el dominio y las fases
-python main.py -d ejemplo.com -y                # descubrimiento, inventario y reputación
+python main.py -d ejemplo.com -y                # descubrimiento, inventario, reputación y tecnologías
 python main.py -d ejemplo.com --all --tor       # todo
 python main.py -f targets.txt -y --all --tor    # varios dominios, uno por línea: la pasada semanal
 ```
+
+Con `-y` no se pregunta nada: las tecnologías se miran (`--no-fingerprint` las quita; sin Docker salen a medias, y se dice)
+y la dark web no, salvo que se pida. `-d` y `-f` se pueden repetir y juntar.
 
 Opciones más usadas (la lista entera, en `python main.py -h`):
 
 | Opción | Para qué |
 |---|---|
-| `--all`, `--fingerprint`, `--darkweb`, `--tor`, `--pivot`, `--browser` | Qué fases se ejecutan. `--fingerprint` y `--darkweb` tienen su contrario (`--no-...`), que también vale junto a `--all`: todo menos eso |
+| `--all`, `--fingerprint`, `--darkweb`, `--tor`, `--pivot`, `--browser` | Qué fases se ejecutan. `--fingerprint` y `--darkweb` tienen su contrario (`--no-...`), que también vale junto a `--all`: todo menos eso. `--tor`, `--pivot` y `--browser` amplían la dark web: sin `--darkweb` o `--all` no hacen nada, y se avisa |
 | `--port-profile` | `rapido` (5 puertos), `estandar` (79, por defecto) o `completo` (104). `--extra-ports 7443,9999` añade; `--no-portscan` no barre |
 | `--zona`, `--infra` | Zona DNS e infraestructura propia, si no están en su sitio habitual |
 | `--socradar`, `--socradar-credits` | SOCRadar; la segunda permite gastar créditos |
 | `--bevigil-credits`, `--netlas-requests` | Cuota que puede gastar esta ejecución |
-| `--solo-vigilancia`, `--fuentes`, `--reintentar`, `--no-vigilancia` | Lista de vigilancia |
+| `--solo-vigilancia`, `--vigilancia RUTA`, `--no-vigilancia` | Lista de vigilancia. `--fuentes` y `--reintentar` solo valen con `--solo-vigilancia` |
 | `--diario`, `--emails-file` | Pasada diaria y comprobación de correos |
 | `--reanudar CARPETA` | Escribe el informe de un escaneo que se cortó, con lo que ya había recogido (hasta 24 horas después). No repite fases |
 | `--formats`, `-o`, `-q`, `-v` | Formatos de informe (`json`, `csv`, `md`, `html`; el JSON se escribe siempre, porque con él se compara la pasada siguiente), carpeta de salida y nivel de detalle. Con otra carpeta (`-o`) no se hace el inventario unificado del día |
@@ -89,15 +92,16 @@ Opciones más usadas (la lista entera, en `python main.py -h`):
 | Código | Significado |
 |---|---|
 | 0 | Terminado y con todos los informes escritos |
-| 1 | Terminado, pero falló o no acabó a tiempo un dominio, una fase o un informe |
-| 2 | Petición incorrecta: un valor no vale, no hay ningún dominio válido o no se puede leer el fichero de `-f` |
+| 1 | Terminado, pero falló o no acabó a tiempo un dominio, una fase o un informe, o había un dominio mal escrito y no se ha mirado |
+| 2 | Petición incorrecta: un valor no vale, una opción necesita otra que no está, no hay ningún dominio válido o no se puede leer el fichero de `-f` o el `.env` |
 | 3 | No se ha empezado: falta disco, permiso para escribir en la carpeta de salida, dependencias o salida a internet, el DNS de la red miente o ningún dominio existe |
 | 4 | No se ha empezado: hay otra ejecución en marcha sobre la misma carpeta |
 | 130 | Interrumpido con Ctrl+C |
 
-El dominio se puede pegar como venga (`https://ejemplo.com/ruta`, `*.ejemplo.com`, con eñes). Las listas (`targets.txt`,
-`vigilancia.json`, `infra_conocida.json`, `dns_zones/`) se leen de la carpeta desde la que se lanza: en un cron, primero `cd`.
-Si la ruta que se da en `--zona`, `--infra` o `--higiene-base` no existe, no empieza (código 2).
+El dominio se puede pegar como venga (`https://ejemplo.com/ruta`, `*.ejemplo.com`, con eñes); de `www.ejemplo.com` se analiza
+`ejemplo.com`. Las listas (`targets.txt`, `vigilancia.json`, `infra_conocida.json`, `dns_zones/`) se leen de la carpeta desde la
+que se lanza: en un cron, primero `cd`.
+Si la ruta que se da en `--zona`, `--infra`, `--higiene-base` o `--vigilancia` no existe, no empieza (código 2).
 
 Una fuente que no contesta no cambia el código: sale en el informe como «sin comprobar». `--diario` usa además 10 y 20
 (ver [Pasada diaria](#pasada-diaria)).
@@ -273,7 +277,11 @@ lista), **aceptado** (con motivo y fecha de caducidad; al vencer se reabre), **f
 vuelve si aparece algo distinto) o **resuelto**. El escaneo solo da algo por resuelto si ese día volvió a comprobar la fuente que lo
 vio. Si lo vieron varias fuentes o está en varios dominios, se sigue cada parte: la que hoy no se ha mirado queda «en parte
 sin comprobar» y no se cierra hasta mirarla. Lo aceptado también vuelve a la lista si empeora: sube la gravedad, se acorta el
-plazo, empieza a explotarse, se confirma o afecta a más nombres. Ocultar la versión de un programa no cierra su ficha.
+plazo, empieza a explotarse, se confirma o afecta a más nombres. Que un día no se vea no gasta la
+aceptación: si reaparece igual, sigue aceptado. Ocultar la versión de un programa no cierra su ficha.
+
+La fecha límite se fija al encargar la tarea. Si el plazo se acorta (un certificado que se acerca a su fecha, un fallo que
+empieza a explotarse), el nuevo cuenta desde ese día y nunca pasa de la fecha que ya tenía.
 
 El aviso a una persona (`credencial:…`) que se cierra a mano no vuelve a salir por la misma alarma, aunque siga abierta en la
 fuente. Vuelve si aparece una alarma nueva suya o un equipo infectado.
@@ -411,10 +419,10 @@ encontrado, qué no, qué no se pudo buscar y a quién avisar. No busca nada nue
 Telegram y la reputación de las IP propias. No mira nombres, puertos, certificados ni CVE.
 
 ```cron
-30 7 * * * cd /ruta/OSINT-Unredacted && venv/bin/python main.py --diario --tor -f targets.txt >> outputs/diario.log 2>&1
+30 7 * * * cd /ruta/OSINT-Unredacted && mkdir -p outputs && venv/bin/python main.py --diario --tor -f targets.txt >> outputs/diario.log 2>&1
 ```
 
-Sale con **0** si no hay novedades, **10** si las hay y **20** si no las hay pero algo quedó sin comprobar. Escribe
+Sale con **0** si no hay novedades, **10** si las hay y **20** si no las hay pero algo quedó sin comprobar, como un dominio mal escrito en la lista. Escribe
 `outputs/diario_<fecha>/`, con `NOVEDADES.txt` solo si hay algo.
 
 ### Comprobar una lista de correos
@@ -440,7 +448,8 @@ python scripts/leer_codigo_org.py --historial     # cada mes: secretos en commit
 
 Necesita `GITHUB_TOKEN` (de solo lectura) y `GITHUB_ORG`. Saca nombres de host, versiones fijadas, certificados con su clave
 al lado, dónde hay credenciales (tipo, fichero y línea; **nunca el valor**) y dominios propios que no se vigilan. Lo guarda
-en `dns_zones/.codigo_org.json`, que usan los escaneos siguientes.
+en `dns_zones/.codigo_org.json`, que usan los escaneos siguientes. Busca los dominios de `targets.txt` y `DOMINIOS_PROPIOS`, o
+los de `--dominios a,b`.
 
 | Opción | Para qué |
 |---|---|
@@ -457,7 +466,7 @@ Con `CODIGO_ORG_AUTO=1` la lectura incremental se lanza sola al empezar un escan
 
 ## Configuración
 
-Todo va en `.env`. [.env.example](../.env.example) es la referencia: dónde conseguir cada clave, qué cuesta y todos los ajustes
+Todo va en `.env`, guardado en UTF-8. También lo leen los programas de `scripts/` cuando se lanzan a mano. [.env.example](../.env.example) es la referencia: dónde conseguir cada clave, qué cuesta y todos los ajustes
 con su valor por defecto. Nada es obligatorio.
 
 **Si se actualiza desde una versión anterior**, conviene quitar del `.env` los presupuestos y topes que no se hayan cambiado a
@@ -513,7 +522,7 @@ La integración continua pasa lo mismo en Python 3.11, 3.12 y 3.14, busca secret
 | `scripts/modules/github_org.py`, `codigo_org.py` | Código de la organización |
 | `scripts/modules/diffing.py`, `cambios_amenazas.py`, `intel_store.py`, `entities.py` | Memoria y cambios |
 | `scripts/modules/recomendaciones.py`, `guias.py`, `cobertura_fuentes.py`, `recomendaciones_texto.py`, `hallazgos.py`, `informe_unico.py`, `enlaces.py`, `report.py`, `report_util.py`, `informe_bloques.py`, `ui.py` | Recomendaciones e informes |
-| `scripts/modules/salud.py`, `diagnostics.py`, `avisos.py`, `tiempos.py` | Operación |
+| `scripts/modules/arranque.py`, `salud.py`, `diagnostics.py`, `avisos.py`, `tiempos.py` | Operación |
 | `scripts/hooks/`, `.github/workflows/` | Hooks de git e integración continua |
 
 El diseño a largo plazo está en [docs/ARQUITECTURA_CTI.md](ARQUITECTURA_CTI.md).

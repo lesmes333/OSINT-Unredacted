@@ -48,9 +48,12 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUTS = os.path.join(RAIZ, "outputs")
 sys.path.insert(0, RAIZ)
 
+if __name__ == "__main__":       # aquí y no en main(): nmap_import lee el entorno al importarse
+    from scripts.modules.arranque import preparar
+    preparar()
 from scripts.modules import enlaces, estado, hosting, informe_unico, nmap_import  # noqa: E402
 from scripts.modules.report_util import cifra  # noqa: E402
-from scripts.modules.utils import celda_csv, escribir_atomico  # noqa: E402
+from scripts.modules.utils import celda_csv, escribir_atomico, leer_json  # noqa: E402
 
 # «SIN EVALUAR» va por delante de BAJO: no saber no es lo mismo que estar bien.
 ORDEN_RIESGO = {"CRÍTICO": 0, "CRITICO": 0, "ALTO": 1, "MEDIO": 2, "SIN EVALUAR": 2.5, "BAJO": 3, "": 4}
@@ -67,13 +70,20 @@ SIN_RESOLVER = "no resuelve"
 # incidente pasado siguen accesibles. Es un dato interno: el fichero está en
 # .gitignore y su formato en incidente.example.json.
 def _cargar_incidente() -> dict:
-    ruta = os.getenv("INCIDENTE_JSON") or os.path.join(RAIZ, "incidente.json")
-    try:
-        with open(ruta, encoding="utf-8") as fh:
-            dato = json.load(fh)
-        return dato if isinstance(dato, dict) and dato.get("ip") else {}
-    except (OSError, ValueError):
+    pedida = os.getenv("INCIDENTE_JSON")
+    ruta = pedida or os.path.join(RAIZ, "incidente.json")
+    if not pedida and not os.path.exists(ruta):
         return {}
+    try:
+        dato = leer_json(ruta)
+        faltan = [k for k in ("ip", "fqdn", "fecha", "resumen", "puertos_verificar") if not (isinstance(dato, dict) and dato.get(k))]
+        if not faltan:
+            return dato
+        motivo = f"falta {', '.join(faltan)} (formato en incidente.example.json)"
+    except (OSError, ValueError) as e:
+        motivo = getattr(e, "strerror", None) or str(e)
+    print(f"[!] {ruta}: {motivo}. No se comprueba si los puertos del incidente siguen abiertos.", file=sys.stderr)
+    return {}
 
 
 INCIDENTE = _cargar_incidente()
@@ -1419,10 +1429,15 @@ def escribir_cambios_dns(ejecuciones: Dict[str, Dict[str, dict]], destino: str, 
                 L.append("  ¡OJO! la zona cargada es PARCIAL: falta la exportación completa de Route 53.")
             L.append(f"  Registros de la zona que no resuelven en vivo : {len(z.get('zona_no_resuelve', []))}"
                      + ("  → " + ", ".join(x['host'] for x in z['zona_no_resuelve'][:12]) if z.get('zona_no_resuelve') else ""))
+            if z.get("zona_sin_comprobar"):
+                L.append(f"  Registros de la zona sin comprobar (no se sabe) : {len(z['zona_sin_comprobar'])}"
+                         "  → " + ", ".join(x['host'] for x in z['zona_sin_comprobar'][:12]))
             L.append(f"  Resolución en vivo que discrepa de la zona     : {len(z.get('zona_discrepa', []))}"
                      + ("  → " + ", ".join(x['host'] for x in z['zona_discrepa'][:12]) if z.get('zona_discrepa') else ""))
             L.append(f"  Nombres vivos que NO están en la zona cargada  : {len(z.get('fuera_de_zona_vivos', []))}")
             L.append("")
+        elif z.get("ilegible"):
+            L += [S3, f"7. ZONA DNS AUTORITATIVA: sin comparar, el fichero {z['ilegible']} no se pudo leer", S3, ""]
         else:
             L += [S3, "7. ZONA DNS AUTORITATIVA: no cargada (pon la exportación en dns_zones/<dominio>.json)", S3, ""]
 

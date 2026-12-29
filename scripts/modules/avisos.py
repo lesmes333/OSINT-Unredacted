@@ -119,11 +119,11 @@ def _huellas(c: Dict, dominio: str) -> List[str]:
 def _titulo_publicable(c: Dict) -> str:
     clave = str(c.get("clave") or "")
     if clave.startswith("vigilancia"):
-        if "antiguas que no constaban" in str(c.get("titulo") or ""):
+        if "referencia(s) antigua" in str(c.get("titulo") or ""):
             return "Un elemento de la lista de vigilancia tiene referencias antiguas que no constaban"
         n = re.search(r"aparece en (\d+) sitio", str(c.get("titulo") or ""))
         return ("Un elemento de la lista de vigilancia aparece en "
-                + (f"{n.group(1)} sitio(s) nuevos" if n else "sitios nuevos")
+                + (f"{n.group(1)} sitio(s) nuevo(s)" if n else "sitios nuevos")
                 + (", con contraseñas" if c.get("severidad") == "critica" else ""))
     return limpiar(c.get("titulo") or c.get("resumen") or "Cambio sin título")
 
@@ -514,11 +514,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     """`python -m scripts.modules.avisos`: enseña la configuración y un mensaje de
     ejemplo. Con --enviar-ejemplo lo manda de verdad a los canales configurados."""
     argv = sys.argv[1:] if argv is None else argv
-    try:
-        from dotenv import load_dotenv
-        load_dotenv()
-    except ImportError:
-        pass
     cfg = configuracion()
     print(f"Modo: {cfg['modo']} · canales listos: {', '.join(cfg['canales']) or 'ninguno'} · "
           f"gravedad mínima: {cfg['minima']}")
@@ -543,4 +538,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    from .arranque import preparar
+    preparar()
     sys.exit(main())

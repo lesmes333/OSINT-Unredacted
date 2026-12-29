@@ -32,6 +32,9 @@ from typing import Dict, List, Optional
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
+if __name__ == "__main__":       # antes de importar lo demás: varios módulos leen el entorno al cargarse
+    from scripts.modules.arranque import preparar
+    preparar()
 from scripts.modules import comprobar_correos as cc, estado, hallazgos, personas as mod_personas, vigilancia as vig  # noqa: E402
 from scripts.modules.informe_bloques import md  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402

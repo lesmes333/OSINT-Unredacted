@@ -176,7 +176,7 @@ class TestAlarmas(unittest.TestCase):
         linea = criticas["evidencia"][0]
         for trozo in ("www.ejemplo.com", "CVE-2025-0001", "5.1.2 / 5.0.9", "abierta hace 152 días"):
             self.assertIn(trozo, linea)
-        self.assertIn("1 alarma(s) abiertas", next(r for r in recs if r["clave"] == "incidentes_abiertos")["resumen"])
+        self.assertIn("1 alarma(s) abierta(s)", next(r for r in recs if r["clave"] == "incidentes_abiertos")["resumen"])
 
     def test_cruza_con_la_version_que_se_ve_hoy(self):
         def linea(version):
@@ -392,15 +392,17 @@ class TestInventarioHistorico(_ConCarpeta):
             INSERT INTO scan_meta VALUES ('ejemplo.com','2025-12-10 09:00:00','2025-12-10 09:00:00');""")
         db.commit()
         db.close()
-        c = intel_store.persist_assets(self._inv(_activo("a.ejemplo.com", puertos_abiertos=[_puerto()]), _activo("b.ejemplo.com")),
-                                       self.dir, "2025-12-17 09:00:00")
+        inv = self._inv(_activo("a.ejemplo.com", puertos_abiertos=[_puerto()]), _activo("b.ejemplo.com"))
+        c = intel_store.persist_assets(inv, self.dir, "2025-12-17 09:00:00")
         self.assertEqual([x["host"] for x in c["activos_nuevos"]], ["b.ejemplo.com"])
         self.assertEqual(c["puertos_nuevos"], [])
         db = sqlite3.connect(ruta)
         self.assertEqual(db.execute("SELECT COUNT(DISTINCT run_ts) FROM scan_runs").fetchone()[0], 2)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM assets").fetchone()[0], 2)
         db.close()
-        self.assertEqual(intel_store.primera_vez_puertos(self.dir), {"203.0.113.5": {15020: "2025-10-22 09:00:00"}})
+        # La fecha se conserva para el nombre; de su IP de octubre no hay foto, así que a la IP no se le apunta.
+        self.assertEqual(inv["activos"][0]["puertos_abiertos"][0]["primera_vez"], "2025-10-22 09:00:00")
+        self.assertEqual(intel_store.primera_vez_puertos(self.dir), {})
         self.assertEqual(stat.S_IMODE(os.stat(ruta).st_mode), 0o600)
 
 
@@ -710,7 +712,7 @@ class TestPartes(_ConCarpeta):
         act, _ = self._dias([_informe([_activo(tls=malo)], fecha=M1, inventario=inv)],
                             [_informe([_activo(tls=malo, estado_web="sin_backend")], fecha=M2)])
         r = act["cert:*.ejemplo.com:2025-12-07"]
-        self.assertIn("1 no tienen servicio detrás", r["resumen"])
+        self.assertIn("1 no tiene(n) servicio detrás", r["resumen"])
         # Aunque deje de listarse, si sirve el mismo certificado no está resuelto.
         o = {"origen": r["origen"], "clave": r["clave"], "tipo": r["tipo"]}
         self.assertEqual(rec.comprobado_hoy(o, {DOM: _informe([_activo(tls=malo)])})[0], None)

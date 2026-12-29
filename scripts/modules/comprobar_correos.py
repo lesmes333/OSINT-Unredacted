@@ -41,6 +41,7 @@ import requests
 
 from .utils import celda_csv, escribir_atomico, get_logger, motivo_de_red, ocultar_secretos
 from . import estado, rotacion, vigilancia as vig
+from .ioc_extractor import RE_CORREO
 from .personas import espera_429
 
 log = get_logger()
@@ -57,7 +58,6 @@ GRAVEDAD = {"infostealer": 0, "credencial_publicada": 1, "brecha": 2}
 NOMBRE_TIPO = {"infostealer": "equipo infectado (infostealer)",
                "credencial_publicada": "credencial publicada (con contraseña)",
                "brecha": "brecha de un tercero (sin contraseña conocida)"}
-_RE_CORREO = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
 
 # ============================================================
@@ -100,9 +100,9 @@ def leer_fichero(ruta: str) -> List[Dict]:
     for f in filas:
         celdas = [c.strip() for c in f]
         if columna is not None:         # si su celda está mal, no se comprueba el de otra columna en su lugar
-            correos = [c.lower() for c in celdas[columna:columna + 1] if _RE_CORREO.match(c)]
+            correos = [c.lower() for c in celdas[columna:columna + 1] if RE_CORREO.fullmatch(c)]
         else:
-            correos = [c.lower() for c in celdas if _RE_CORREO.match(c)]
+            correos = [c.lower() for c in celdas if RE_CORREO.fullmatch(c)]
             if len(correos) > 1 and (cabecera or len(correos) < sum(1 for c in celdas if c)):
                 con_varios += 1         # hay más datos en la fila: no se sabe de quién es cada uno
                 correos = correos[:1]
@@ -413,7 +413,7 @@ def fuente_leakcheck(correos: List[str], cache: vig.Cache, tope: int,
             if sin_precisar:
                 h["clave_sin_precisar"] = True
             if stealer:         # es un equipo infectado aunque la fuente no dé la fecha
-                h["tipo"] = "infostealer"
+                h["tipo"], h["fecha_de_carga"] = "infostealer", True
             out[c].append(h)
         if d.get("found") and not out[c]:
             out[c] = [_hallazgo("credencial_publicada" if con_clave else "brecha", "LeakCheck", "",
@@ -549,10 +549,13 @@ def fuente_hibp(correos: List[str], cache: vig.Cache, tope: int, nota: Dict = No
             avisos = (["; expuso contraseñas"] if b["k"] else []) \
                 + (["; procede de registros de infostealers"] if b.get("stealer") else []) \
                 + (["; HIBP no la ha podido verificar"] if b.get("verificada") is False else [])
-            out[c].append(_hallazgo("credencial_publicada" if b["k"] else "brecha", "Have I Been Pwned", b["f"],
-                                    f"brecha «{b['n']}»" + "".join(avisos), b["k"],
-                                    "C" if b.get("verificada") is False else "A",
-                                    prueba=f"https://haveibeenpwned.com/PwnedWebsites#{b['n']}", como=COMO["hibp"]))
+            h = _hallazgo("credencial_publicada" if b["k"] else "brecha", "Have I Been Pwned", b["f"],
+                          f"brecha «{b['n']}»" + "".join(avisos), b["k"],
+                          "C" if b.get("verificada") is False else "A",
+                          prueba=f"https://haveibeenpwned.com/PwnedWebsites#{b['n']}", como=COMO["hibp"])
+            if b.get("stealer"):        # sale de un equipo infectado: cambiar la contraseña no basta
+                h["tipo"], h["fecha_de_carga"] = "infostealer", True
+            out[c].append(h)
     return out, sin
 
 
@@ -617,7 +620,7 @@ def comprobar(filas: List[Dict], corte: Optional[dt.date] = None, cache_dir: str
               usar_tor: bool = True, dark_web: bool = True, tope: int = None, propios: List[str] = None) -> Dict:
     """Comprueba cada correo en todas las fuentes. Devuelve
     {"filas": [...], "cobertura": [...], "sin_comprobar": {fuente: [correos]}}."""
-    tope = tope or int(os.getenv("CORREOS_MAX", "60") or 60)
+    tope = tope or int(vig._num("CORREOS_MAX", 60))
     correos = [f["correo"] for f in filas]
     cache = vig.Cache(cache_dir)
     por_correo: Dict[str, List[Dict]] = {c: [] for c in correos}
@@ -859,9 +862,11 @@ def escribir(res: Dict, destino: str) -> List[str]:
 def lectura_del_alta(fila: Dict) -> str:
     """Si la lista trae la fecha de alta de la cuenta, qué dicen las fechas de
     infección: un equipo infectado DESPUÉS del alta pudo tener guardada la
-    contraseña del servicio; uno infectado ANTES no (ahí solo cabe reutilización)."""
+    contraseña del servicio; uno infectado ANTES no (ahí solo cabe reutilización).
+    La fecha de una recopilación (`fecha_de_carga`) es la de cuando se publicó, no la de la infección."""
     alta = parsear_fecha(str(fila.get("alta") or fila.get("fecha_alta") or ""))
-    fechas = sorted(h["fecha"] for h in fila.get("hallazgos") or [] if h["tipo"] == "infostealer" and len(h.get("fecha") or "") == 10)
+    fechas = sorted(h["fecha"] for h in fila.get("hallazgos") or [] if h["tipo"] == "infostealer"
+                    and not h.get("fecha_de_carga") and len(h.get("fecha") or "") == 10)
     if alta is None or not fechas:
         return ""
     despues = [f for f in fechas if f >= alta.isoformat()]

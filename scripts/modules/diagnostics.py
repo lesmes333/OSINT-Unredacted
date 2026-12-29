@@ -179,7 +179,7 @@ def analyze_tools() -> List[Dict]:
     filas = [
         {
             "tool": "Subfinder", "ok": subfinder, "impact": "Más subdominios",
-            "fix": "brew install subfinder  |  apt install subfinder",
+            "fix": "brew install subfinder  |  Linux: docs/GUIA.md, «Herramientas externas»",
         },
         {
             "tool": "Docker", "ok": docker, "impact": "Fingerprinting (Wappalyzer)",
@@ -187,7 +187,7 @@ def analyze_tools() -> List[Dict]:
         },
         {
             "tool": "searchsploit", "ok": searchsploit, "impact": "Exploits (Exploit-DB)",
-            "fix": "brew install exploitdb  |  apt install exploitdb",
+            "fix": "brew install exploitdb  |  Linux: docs/GUIA.md, «Herramientas externas»",
         },
         {
             "tool": "Tor (127.0.0.1:9050)", "ok": tor, "impact": "Dark web",

@@ -9,8 +9,9 @@ from . import estado
 from .utils import ocultar_secretos, run_parallel
 from .tor_utils import clearnet_session as _tu_clearnet_session, request_with_retry
 from .ioc_extractor import extract_iocs, ocultar_credenciales
-from .menciones import _buscar_variante, _domain_variants, quitar_resalte
+from .menciones import TOPE_LISTA, _buscar_variante, _domain_variants, primero_las_claves, quitar_resalte
 from .utils import get_logger
+from .vigilancia import _num, sanear
 
 log = get_logger()
 
@@ -22,9 +23,9 @@ log = get_logger()
 # Ajustables sin tocar código mediante variables de entorno.
 # Los de cada fuente son menores que el global a propósito: si una fuente llega al
 # límite global se pierde ENTERA, también lo que ya había encontrado.
-DARKWEB_BUDGET_S    = float(os.getenv("DARKWEB_BUDGET_S", "240"))    # barrido global de fuentes
-TOR_ENGINES_BUDGET_S = float(os.getenv("TOR_ENGINES_BUDGET_S", "120"))  # solo motores .onion
-LEAKSITES_BUDGET_S  = float(os.getenv("LEAKSITES_BUDGET_S", "200"))  # portadas de leak sites
+DARKWEB_BUDGET_S    = _num("DARKWEB_BUDGET_S", 240)    # barrido global de fuentes
+TOR_ENGINES_BUDGET_S = _num("TOR_ENGINES_BUDGET_S", 120)  # solo motores .onion
+LEAKSITES_BUDGET_S  = _num("LEAKSITES_BUDGET_S", 200)  # portadas de leak sites
 
 
 def _presupuesto(segundos: float) -> float:
@@ -93,7 +94,7 @@ def _parse_telegram_messages(html: str, channel: str) -> List[Dict]:
     return mensajes
 
 
-def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = 6,
+def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = TOPE_LISTA,
                                   use_browser: bool = False, info: Dict = None) -> List[Dict]:
     """
     Busca menciones del dominio en canales públicos de Telegram de leaks/brechas
@@ -121,8 +122,6 @@ def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = 6,
         # Histórico del canal con el buscador nativo (?q=), no solo lo reciente.
         search_terms = [domain, f"{domain} leak", f"{domain} dump"]
         for term in search_terms:
-            if len(channel_hits) >= max_msgs_per_channel:
-                break
             url = f"https://t.me/s/{channel}?q={quote_plus(term)}"
             r = request_with_retry(sess, url, timeout=15, retries=1,
                                    rotate_circuit_on_fail=False,
@@ -150,9 +149,9 @@ def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = 6,
                 if msg["link"] in seen_links:
                     continue
                 seen_links.add(msg["link"])
-                # Las contraseñas se tapan ANTES de recortar (un corte a mitad las dejaba a
-                # la vista) y las credenciales sueltas no se guardan: el informe se reparte.
-                extracto = re.sub(r"\s+", " ", ocultar_credenciales(msg["text"])[0]).strip()[:400]
+                # Alrededor de la mención, con las contraseñas tapadas y sin los correos de otros. Las
+                # credenciales sueltas no se guardan: el informe se reparte.
+                extracto, clave = sanear(msg["text"], [domain], ancho=400, centro=matched)
                 iocs = {k: sorted(v) for k, v in extract_iocs(msg["text"], domain).items()
                         if v and k != "credenciales"}
                 channel_hits.append({
@@ -163,12 +162,11 @@ def search_telegram_leak_channels(domain: str, max_msgs_per_channel: int = 6,
                     "url":      msg["link"],
                     "fecha":    msg["fecha"],
                     "extracto": extracto,
+                    "incluye_contrasena": clave,
                     "iocs":     iocs,
                     "via_tor":  False,
                 })
-                if len(channel_hits) >= max_msgs_per_channel:
-                    break
-        return channel_hits
+        return primero_las_claves(channel_hits, max_msgs_per_channel)
 
     for _, result in run_parallel(_check_channel, channels,
                                    max_workers=6, label="telegram", timeout=_presupuesto(DARKWEB_BUDGET_S)):
@@ -208,6 +206,7 @@ def search_telegram(domain: str, use_browser: bool = False) -> Dict:
             if res.get("status") in (None, "ok"):
                 return {
                     "hits": [{**h, "extracto": ocultar_credenciales(h.get("extracto", ""))[0],
+                              "incluye_contrasena": bool(h.get("incluye_contrasena")) or ocultar_credenciales(h.get("extracto", ""))[1],
                               "iocs": {k: v for k, v in (h.get("iocs") or {}).items() if k != "credenciales"}}
                              for h in res.get("hits") or []],
                     "channels_discovered": res.get("channels_discovered", []),

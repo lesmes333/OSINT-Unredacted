@@ -554,7 +554,7 @@ class Informe:
                   + (f", {_n(act.get('activos'))} con respuesta" if act else "")]
         hu = _d(self.ti.get("hunter"))
         if _n(hu.get("total_emails")):
-            trozos.append(f"{hu['total_emails']} correo(s) públicos (Hunter)")
+            trozos.append(f"{hu['total_emails']} correo(s) público(s) (Hunter)")
         provs = [p for p in _d(self.inv.get("por_proveedor")) if p not in ("no resuelve", "desconocido")][:4]
         if provs:
             trozos.append("alojados en " + ", ".join(provs))
@@ -577,7 +577,7 @@ class Informe:
             terminos = sorted({str(x.get("termino")) for x in propias})
             return [("crit" if any(x.get("incluye_contrasena") for x in propias) else "warn",
                      Jun("Lista de vigilancia: ", Neg(len(propias)),
-                         f" coincidencia(s) verificadas sobre nosotros ({_lista(terminos)}){cola}", ir))]
+                         f" coincidencia(s) verificada(s) sobre nosotros ({_lista(terminos)}){cola}", ir))]
         return [("ok" if falta["estado"] == estado.OK else "warn",
                  Jun("Lista de vigilancia: sin coincidencias verificadas sobre nosotros" + cola, ir))]
 
@@ -628,7 +628,7 @@ class Informe:
                              + "Solo se comprueban los correos que la herramienta conoce; para cubrir a toda la plantilla, ponlos en ",
                              Cod("MONITOR_EMAILS"), ".", clase="muted"))
         if cli:
-            bloques += [H(f"Clientes: {_n(cli.get('total'))} cuenta(s) robadas, sin identificar"),
+            bloques += [H(f"Clientes: {_n(cli.get('total'))} cuenta(s) robada(s), sin identificar"),
                         P("Son usuarios de la aplicación con el equipo infectado. La fuente gratuita dice cuántos son y en qué dirección, "
                           "no quiénes. Para identificarlos hace falta el plan de pago o cruzar con los registros de acceso.", clase="muted"),
                         Puntos([Jun(Cod(u.get("url")), f": {texto_plano(u.get('cuentas'))} cuenta(s)")
@@ -671,7 +671,7 @@ class Informe:
         from . import mapa_dns
         r = self._mapa_resumen
         tareas = Tabla(["Prioridad", "Nombre", "Qué le pasa", "Qué hacer"],
-                       [[t.get("prioridad", ""), Cod(t.get("host", "")), t.get("frase", ""), t.get("accion", "")]
+                       [[mapa_dns.NOMBRE_PRIORIDAD.get(t.get("prioridad"), ""), Cod(t.get("host", "")), t.get("frase", ""), t.get("accion", "")]
                         for t in _dd(r.get("tareas"))], tope_md=60)
         texto = "\n\n".join(x for x in (Puntos(r.get("frases") or []).md(), tareas.md() if tareas.filas else "") if x)
         return Seccion("mapa", titulo, [Crudo(mapa_dns.html_bloque(self._mapa_filas, titulo="Mapa de nombres"),
@@ -713,8 +713,11 @@ class Informe:
             return Seccion("inventario", "Inventario de activos", [P(f"Inventario: {en_texto(c)}.")],
                            estado.TEXTO[c["estado"]])
         c_p = self._c_puertos()
+        c_dns = _d(_d(inv.get("cobertura")).get("dns"))
+        resuelven = cifra(inv.get("total_resuelven"), c_dns if c_dns.get("estado") else consulta_de(inv))
         bloques: List[Any] = [P(
-            f"{_n(inv.get('total_resuelven'))} activos resuelven a {_n(inv.get('total_ips'))} IP únicas. "
+            f"Nombres que responden en el DNS: {resuelven}"
+            + (f", en {_n(inv.get('total_ips'))} IP única(s). " if _n(inv.get("total_resuelven")) else ". ")
             + (f"Perfil de puertos {inv.get('perfil_puertos', '')}, {_n(inv.get('puertos_barridos'))} por IP: "
                + frase(inv.get("expuestos"), c_p, "activo(s) con algún puerto abierto",
                        "ningún activo con puertos abiertos")
@@ -971,6 +974,8 @@ class Informe:
 
     def _zona(self) -> List[Any]:
         z = _d(self.hig.get("zona"))
+        if z.get("ilegible"):
+            return [Aviso(f"No se ha comparado con la zona DNS: el fichero {z['ilegible']} no se pudo leer.")]
         if not z.get("disponible"):
             return [Nota("Sin la zona DNS autoritativa. Si se exporta a ", Cod("dns_zones/<dominio>.json"),
                          ", cada registro se comprueba uno a uno.")]
@@ -981,11 +986,13 @@ class Informe:
             return f"{x.get('host')} ({x.get('tipo', '')} a {x.get('destino_zona', '')}) {x.get('detalle', '')}"
         filas = []
         for rotulo, clave, pinta in (("Registros de la zona que no resuelven en vivo", "zona_no_resuelve", reg),
+                                     ("Registros de la zona sin comprobar (no se sabe si resuelven)", "zona_sin_comprobar", reg),
                                      ("Lo que resuelve no coincide con la zona", "zona_discrepa", reg),
                                      ("En la zona, pero ninguna fuente externa los conoce", "solo_en_zona", str),
                                      ("Vivos y fuera de la zona (otro DNS)", "fuera_de_zona_vivos",
                                       lambda x: f"{_d(x).get('host')} a {_d(x).get('destino')}"),
-                                     ("Muertos y fuera de la zona", "fuera_de_zona_muertos", str)):
+                                     ("Muertos y fuera de la zona", "fuera_de_zona_muertos", str),
+                                     ("Fuera de la zona y sin comprobar (el DNS no contestó)", "fuera_de_zona_sin_comprobar", str)):
             vals = _l(z.get(clave))
             if vals:
                 filas.append([Neg(f"{rotulo} ({len(vals)})"),
@@ -1161,7 +1168,7 @@ class Informe:
         filas = [x for x in _dd(b.get("results")) if x.get("found")]
         out: List[Any] = [H("Correos en filtraciones")]
         rev = _n(b.get("checked_emails"))
-        out.append(P(frase(len(filas), c, "correo(s) aparecen en filtraciones",
+        out.append(P(frase(len(filas), c, "correo(s) aparece(n) en filtraciones",
                            f"Ninguno de los {rev} correos revisados aparece en filtraciones"
                            if rev else "Ningún correo conocido aparece en filtraciones") + "."))
         if filas:
@@ -1579,7 +1586,7 @@ class Informe:
                           Lin(f"{_n(ab.get('ips_consultadas'))} IP consultadas, {len(_dd(ab.get('atacantes')))} con denuncias.",
                           *([f"Sin consultar {len(sin)} (no se dan por limpias): " + ocultar_secretos("; ".join(f"{ip}: {mo}" for ip, mo in list(sin.items())[:10]))] if sin else []))])
         fila("alienvault", lambda r: f"{_n(r.get('pulse_count'))} informe(s) de la comunidad lo citan.")
-        fila("hunter", lambda r: Lin(f"{_n(r.get('total_emails'))} correo(s) públicos.", Cod(_lista([e.get("value")
+        fila("hunter", lambda r: Lin(f"{_n(r.get('total_emails'))} correo(s) público(s).", Cod(_lista([e.get("value")
                 for e in _dd(r.get("emails"))], 8))))
         fila("urlscan", lambda r: f"{_n(r.get('total'))} análisis guardados.")
         fila("github", lambda r: f"{_n(r.get('total_count'))} mención(es) en código público ajeno.")
@@ -1651,7 +1658,7 @@ class Informe:
         apps = _dd(bv.get("apps"))
         if bv.get("sin_creditos") and c["estado"] == estado.OK:
             c = estado.consulta(estado.PARCIAL, "sin créditos este mes")
-        bloques: List[Any] = [P(frase(len(apps), c, "app(s) publicadas hablan del dominio",
+        bloques: List[Any] = [P(frase(len(apps), c, "app(s) publicada(s) habla(n) del dominio",
                                       "Ninguna app publicada habla del dominio")
                                 + f". Créditos gastados: {_n(bv.get('creditos_gastados'))}.")]
         if bv.get("mensaje"):
@@ -1691,7 +1698,7 @@ class Informe:
         if ch.get("estado") in (estado.NO_COMPROBADO, estado.PARCIAL):
             bloques.append(P(f"Fichas de las IP: {en_texto(ch)}.", clase="muted"))
         if sin:
-            bloques.append(Aviso(f"{len(sin)} servicio(s) presentan un certificado nuestro sin nombre propio (equipos que no están en el DNS): {_lista(sorted({str(s.get('ip')) for s in sin}), 10)}."))
+            bloques.append(Aviso(f"{len(sin)} servicio(s) presenta(n) un certificado nuestro sin nombre propio (equipos que no están en el DNS): {_lista(sorted({str(s.get('ip')) for s in sin}), 10)}."))
         if srv:
             bloques.append(Tabla(["IP y puerto", "Nombre", "Título", "Certificado", "Tecnologías", "Visto"], [
                 [Cod(f"{texto_plano(s.get('ip'))}:{texto_plano(s.get('port'))}"), s.get("host") or Gris("por IP"),

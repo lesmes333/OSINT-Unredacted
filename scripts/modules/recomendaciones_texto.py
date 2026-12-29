@@ -168,8 +168,8 @@ def _cambios_de(data: Dict, dudosos: set = frozenset()) -> List[Tuple[int, str]]
     out += [(_SEV_ORDEN[c["severidad"]], f"[{_SEV_TEXTO[c['severidad']]}] {c['titulo']}") for c in puertos]
     ya = {c["clave"].partition(":")[2] for c in puertos}
     for orden, texto, vals in ((2, "nombre(s) nuevo(s)", nombres_nuevos(data)),
-                               (1, "puerto(s) nuevos según Shodan", [p for p in ch.get("puertos_nuevos") or [] if p not in ya]),
-                               (2, "CVE nuevos", [c for c in ch.get("cves_nuevos") or [] if c not in dudosos]),
+                               (1, "puerto(s) nuevo(s) según Shodan", [p for p in ch.get("puertos_nuevos") or [] if p not in ya]),
+                               (2, "CVE nuevo(s)", [c for c in ch.get("cves_nuevos") or [] if c not in dudosos]),
                                (3, "nombre(s) que ya no aparece(n)", ch.get("subdominios_eliminados") or [])):
         if vals:
             out.append((orden, f"{dominio}: {len(vals)} {texto}: {', '.join(_lista([str(v) for v in vals], 6))}"))
@@ -497,7 +497,7 @@ def personas_markdown(personas: List[Dict], clientes: List[Dict], comprobacion: 
     for c in clientes:
         if not c.get("total"):
             continue
-        out += [f"## Clientes de {md(c.get('dominio', ''))}: {c['total']} cuenta(s) robadas, sin identificar", "",
+        out += [f"## Clientes de {md(c.get('dominio', ''))}: {c['total']} cuenta(s) robada(s), sin identificar", "",
                 "Son usuarios de la aplicación con el equipo infectado. La fuente gratuita da cuántos son y en "
                 "qué URL, **no quiénes**: desde este informe no se les puede avisar uno a uno. Para "
                 "identificarlos hace falta el plan de pago de la fuente o cruzar con los registros de acceso "

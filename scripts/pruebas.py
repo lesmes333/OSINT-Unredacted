@@ -24,7 +24,8 @@ def lanzar(ruta):
     ini = time.time()
     try:
         r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", os.path.basename(ruta)],
-                           cwd=RAIZ, capture_output=True, text=True, timeout=300)
+                           cwd=RAIZ, capture_output=True, text=True, timeout=300,
+                           env={**os.environ, "PYTHON_DOTENV_DISABLED": "1"})     # sin el .env de quien las pasa
         codigo, salida = r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         codigo, salida = 1, "tiempo agotado (300 s)"

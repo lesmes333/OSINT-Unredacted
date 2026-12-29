@@ -36,17 +36,31 @@ import time
 from typing import Dict, List, Set, Tuple
 
 from .tor_utils import onion_valida
-from .utils import escribir_atomico, get_logger
+from .utils import celda_csv, escribir_atomico, get_logger
 
 log = get_logger()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Patrones de detección
 # ─────────────────────────────────────────────────────────────────────────────
-# Email estándar (RFC-ish, suficiente para OSINT).
-_RE_EMAIL = re.compile(
-    r"\b[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,24}\b"
-)
+# El apóstrofo vale entre letras («o'brien@…»); no la comilla de «'ana@…'» ni la de «N'ana@…'» (SQL, Python).
+_APOSTROFO = r"'(?<=[A-Za-z]')(?<!\b(?-i:[NBUbur])')(?=[A-Za-z])"
+_LOCAL = r"[A-Za-z0-9._%+\-]{1,64}(?:" + _APOSTROFO + r"[A-Za-z0-9._%+\-]{1,64}){0,2}"
+# Un dominio puede llevar eñes y tildes. Dos guiones seguidos solo van en «xn--»: en «ejemplo.com--clave.x»
+# separan el correo de su contraseña.
+_PARTE = r"(?:xn--)?(?:[^\W_]|-(?!-)){1,63}"
+_TLD = r"(?:xn--[A-Za-z0-9\-]{2,59}|[A-Za-z]{2,24}|[^\W\d_A-Za-z]{2,24})"
+_DOMINIO = r"(?:" + _PARTE + r"\.){1,8}" + _TLD
+RE_CORREO = re.compile(_LOCAL + "@" + _DOMINIO)
+# Al leer un volcado, dos guiones seguidos tampoco son parte del nombre: en «correo----clave----otro@…» son el
+# separador, y si no la contraseña se tomaba por el principio del segundo correo.
+_LOCAL_SUELTO = r"[A-Za-z0-9._%+]{1,64}+(?:(?:-|" + _APOSTROFO + r")[A-Za-z0-9._%+]{1,64}+){0,8}-?"
+_RE_EMAIL = re.compile(r"\b" + _LOCAL_SUELTO + "@" + _DOMINIO + r"\b")
+# «ana[at]ejemplo[.]com»: escrito así para que no lo lean los programas.
+_AT, _PUNTO = (r"\s?[\[({]\s?(?:" + x + r")\s?[\])}]\s?" for x in ("at|arroba|@", r"\.|dot|punto"))
+_RE_DISFRAZ = re.compile(_AT + "|" + _PUNTO, re.I)
+_RE_CORREO_DISFRAZADO = re.compile(
+    "(" + _LOCAL + ")(?:@|" + _AT + ")((?:" + _PARTE + r"(?:\.|" + _PUNTO + ")){1,8}" + _TLD + ")", re.I)
 
 # Usuario:contraseña sin correo (formato típico de combolists). El par con correo y
 # el de «dirección:usuario:contraseña» los resuelve `ocultar_credenciales`.
@@ -131,7 +145,8 @@ TEXTO_OCULTO = "<texto oculto>"
 # posterior la confunde con el texto que tapa.
 _M1, _M2 = "\ue000", "\ue001"
 _NM = r"[^\s\ue000\ue001]"
-_CORREO = r"[A-Za-z0-9._%+\-]{0,64}@(?:[A-Za-z0-9\-]{1,63}\.){1,8}[A-Za-z]{2,24}"
+_CORREO = "(?:" + _LOCAL_SUELTO + ")?@" + _DOMINIO
+_RE_DUENO = r"(?<!\w)(" + _CORREO.replace("A-Za-z0-9._", r"\w.") + ")"      # entero también con tilde o eñe: «muñoz@…»
 # La contraseña llega hasta el siguiente espacio, salvo que detrás venga la URL
 # del formato «correo:contraseña:https://…» (esa parte interesa conservarla).
 _CLAVE = _NM + r"+?(?=[:;|](?:https?|android)://|[\s\ue000\ue001]|$)"
@@ -150,12 +165,25 @@ _RE_ULP = re.compile(
     r"(?P<s1>\s?[:;|]\s?)(?!\d{2,5}[:;|]" + _CORREO + r"[:;|])(?P<quien>[^\s:;|/<>]{2,64})(?P<s2>[:;|])"
     r"(?!(?:https?|android)://)(?P<clave>" + _CLAVE + ")", re.I)
 _RE_PAR_CORREO = re.compile(
-    r"(?P<quien>" + _CORREO + r")(?P<sep>[\"']?\s*[:;|]\s*[\"']?)(?![\"'])(?!" + _CORREO + r")(?P<clave>" + _CLAVE + ")")
+    r"(?P<quien>" + _CORREO + r")(?P<sep>[\"']?\s*[:;|]\s*[\"']?|[>\]*`]{1,3}[:|][\"'(\[<`*]{0,3})(?![\"'])(?!" + _CORREO + r")(?P<clave>" + _CLAVE + ")")
 # «correo clave», «correo,clave», «correo / clave», «correo => clave» y «correo (clave)»: sin los
 # dos puntos, lo de detrás puede ser cualquier palabra, así que solo cuenta si tiene pinta de contraseña.
 _RE_PAR_FLOJO = re.compile(
     r"(?P<quien>" + _CORREO + r")(?P<sep>[\"']?(?:\s*,\s*|\s+[/\-–—]\s+|\s*(?:=>|->|→|=)\s*|\s+)[\"'(]?)(?!" + _CORREO + r")"
     r"(?P<clave>[^\s,\"'\ue000\ue001]{6,256})")
+# «<correo>; clave», «**correo** clave»: con el correo entre marcas, como en los mensajes de Telegram.
+_RE_PAR_CIERRE = re.compile(
+    r"(?P<quien>" + _CORREO + r")(?P<sep>[\"']?[>\])*`]{1,3}[\"']?(?:\s*[,:;|=~\-–—：]{1,4}\s*|\s+)[\"'(\[<`*]{0,3})(?!" + _CORREO + r")"
+    r"(?P<clave>[^\s,\"'\ue000\ue001]{6,256})")
+# «correo----clave», «correo~clave», «correo#clave»… y, detrás, a veces otro campo con el mismo separador.
+_RE_PAR_RAYAS = re.compile(
+    r"(?P<quien>" + _CORREO + r")(?P<sep>[\"']?\s*(?P<raya>-{2,}|~+|(?<!\s)#+|\\t|\\+(?![nru\"'/])|：|%3A)\s*[\"']?)(?!" + _CORREO + r")"
+    r"(?P<clave>[^\s\"'\ue000\ue001]{3,256})")
+# Un campo suelto de una fila («1,correo,Ana,clave», «VALUES (1,'correo','Ana','clave')»).
+_RE_CAMPO = re.compile(
+    r"(?P<sep>(?:^|[,;|\t]|\((?=[\"'`])) {0,2}(?:N(?='))?[\"'`]?)(?P<clave>[^\s,;|\"'`()\ue000\ue001]{6,64})"
+    r"(?=[\"'`]? {0,2}(?:[,;|\t]|$)|[\"'`] ?\))", re.M)
+_RE_FILA_CON_CORREO = re.compile(_CORREO + r"[\"'`>]? {0,2}[,;|\t]|[,;|\t(] {0,2}N?[\"'`<]?" + _CORREO)
 # «https://panel.ejemplo.com/login ana.perez Verano2026» (o con « | » en medio): el mismo registro de
 # infostealer separado por espacios. Una frase normal tiene esa forma, así que solo se tapa.
 _RE_ULP_ESPACIOS = re.compile(
@@ -171,8 +199,14 @@ _RE_CLAVE_EN_HOST = re.compile(
 _ETIQUETAS_ES = (r"contrasenya|пароль|passwor[td]|kennwort|wachtwoord|mot\s+de\s+passe|senha|parola|has[lł]o|[sş]ifre|密码")
 _RE_ETIQUETADA = re.compile(
     r"(?i)(?P<et>(?:[\w.\-]{0,40}(?:password|passwd|contrase[nñ]a)|(?<![A-Za-z0-9])(?:[\w.\-]{0,40}[_.\-])?(?:pass|pwd|clave)"
-    r"|(?<![\w.])(?:[\w\-]{0,40}[_\-])?(?:pw|" + _ETIQUETAS_ES + r"))\d*)"
-    r"(?P<sep>[\"']?\s*(?:=>|[:=])\s*)(?P<clave>\"[^\"\n\ue000\ue001]*\"|'[^'\n\ue000\ue001]*'|" + _NM + "+)")
+    r"|(?<![\w.])(?:[\w\-]{0,40}[_\-])?(?:pw|" + _ETIQUETAS_ES + r")|密码)\d*)"
+    r"(?P<sep>[\"']?\s*(?:=>|[:=：])\s*)(?P<clave>\"[^\"\n\ue000\ue001]*\"|'[^'\n\ue000\ue001]*'|" + _NM + "+)")
+# «Password» y las demás etiquetas, cuando ocupan el sitio en el que se espera la contraseña.
+_ETIQUETA = (r"(?:[\w.\-]{0,20}[_.\-])?(?:password|passwd|pass|pwd|pw|clave|contrase[nñ]a|secret|token|api[_\-]?key|"
+             + _ETIQUETAS_ES + r")\d{0,2}")
+_RE_EMPIEZA_ETIQUETA = re.compile(
+    "(?i)" + _ETIQUETA + r"[\"']?(?P<e1>\s*)(?:=>|[:=：])(?P<e2>\s*)(?P<comilla>[\"']?)(?!(?:https?|android)://)\S")
+_RE_ETIQUETA_TAPADA = re.compile("(?i)" + _ETIQUETA + r"[^\w\ue000\ue001]*[\ue000\ue001]")
 # ¿Lo que sigue es un servidor («@db.ejemplo.com», «@ejemplo.com:3306») y no el dominio de un correo?
 _RE_SERVIDOR = re.compile(r"@(?:[\w.\-]+(?P<puerto>:\d{2,5})(?!\w)|(?:[\w\-]+\.){2,}[A-Za-z])")
 # «Password Secreta123», «la contraseña es Secreta123» y «pass Secreta123».
@@ -226,6 +260,11 @@ def _dominio_dudoso(palabra: str) -> bool:
             and all(re.search(x, palabra) for x in (r"[a-z]", r"[A-Z]", r"\d")))
 
 
+def _clases(clave: str) -> int:
+    """Cuántas de estas tres cosas lleva: minúsculas, mayúsculas y símbolos."""
+    return sum(bool(re.search(x, clave)) for x in (r"[a-z]", r"[A-Z]", r"[!#$%&*+=?^@]"))
+
+
 def _clave_suelta(clave: str) -> Tuple[bool, bool]:
     """(¿hay que taparla?, ¿es seguro que es una contraseña?) de una palabra que va detrás de
     un correo o de «password» sin dos puntos. Se tapa si mezcla letras y cifras; se afirma
@@ -235,11 +274,29 @@ def _clave_suelta(clave: str) -> Tuple[bool, bool]:
         return False, False
     if _RE_NO_CLAVE_SUELTA.fullmatch(c):
         return _dominio_dudoso(c), False
-    clases = sum(bool(re.search(x, c)) for x in (r"[a-z]", r"[A-Z]", r"[!#$%&*+=?^@]"))
-    return True, clases >= 2
+    return True, _clases(c) >= 2 and not re.match(r"-{0,2}[a-z_\-]{2,30}=", c)      # «--port=8080», «id=a1b2»
 
 
-_RE_CORREO_Y_LO_SIGUIENTE = re.compile(_CORREO + r"[\s:;|,/=>(\-–—→\"']{1,8}[^\s<]*")
+def _es_etiqueta(clave: str, detras: str) -> bool:
+    """¿Lo que hay donde se espera la contraseña es su etiqueta («correo | Password: clave»)? Taparla a
+    ella dejaba la contraseña a la vista y sin nada delante que la delatara."""
+    m = _RE_EMPIEZA_ETIQUETA.match(clave + detras)
+    if _RE_ETIQUETA_TAPADA.match(clave + detras):
+        return True
+    if m:                       # pegada («correo:pass:word1») puede ser la propia contraseña: se tapa entera
+        return bool(m.group("e1") or m.group("e2") or m.group("comilla") or "=" in m.group(0))
+    m = _RE_ETIQUETA_SUELTA.match(clave + detras)
+    return bool(m) and _clave_suelta(m.group("clave"))[0]
+
+
+def _sin_disfraz(texto: str) -> str:
+    """Los correos escritos «ana[at]ejemplo[.]com», como se leen."""
+    if not _RE_DISFRAZ.search(texto):
+        return texto
+    return _RE_CORREO_DISFRAZADO.sub(lambda m: m.group(1) + "@" + _RE_DISFRAZ.sub(".", m.group(2)), texto)
+
+
+_RE_CORREO_Y_LO_SIGUIENTE = re.compile(_CORREO + r"[\s:;|,/=>(\-–—→\"'~#\\：)\]*`]{1,8}[^\s<]*")
 
 
 def recortar_tapado(tapado: str, ini: int, fin: int) -> Tuple[str, bool]:
@@ -273,7 +330,10 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
     if not isinstance(texto, str):
         return "", False
     hay = CLAVE_OCULTA in texto
-    texto = texto.replace(CLAVE_OCULTA, _M1).replace(TEXTO_OCULTO, _M2)
+    texto = _sin_disfraz(texto).replace(CLAVE_OCULTA, _M1).replace(TEXTO_OCULTO, _M2)
+
+    def _detras(m) -> str:
+        return m.string[m.end():m.end() + 300]
 
     def _marca(seguro: bool) -> str:
         nonlocal hay
@@ -307,9 +367,13 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
 
     def _correo(m):
         quien, sep, clave = m.group("quien"), m.group("sep"), m.group("clave")
+        if not re.search(r"\w", clave) and _detras(m)[:1] in (_M1, _M2):
+            return m.group(0)                       # «correo:[<contraseña oculta>»: ya estaba tapada
         # «git@servidor:grupo/repo» y «usuario@servidor:/ruta» son direcciones, no credenciales.
         if clave[0] in "/~\\" or (quien.lower().startswith("git@") and "/" in clave) or re.match(r"(?i)https?://", clave):
             return m.group(0)
+        if _es_etiqueta(clave, _detras(m)):
+            return m.group(0)                       # la contraseña viene después: la tapa _RE_ETIQUETADA
         pegado = not re.search(r"\s", sep)
         corto = clave.isdigit() and len(clave) <= 4         # «servidor:443»
         seguro = (not corto and len(clave) >= 3 and not _es_marcador(clave)) if pegado else parece_clave(clave)
@@ -318,11 +382,49 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
     def _flojo(m):
         tapar, seguro = _clave_suelta(m.group("clave"))
         con_etiqueta = "et" in m.re.groupindex
+        if not con_etiqueta and _es_etiqueta(m.group("clave"), _detras(m)):
+            return m.group(0)
         resto = m.group("et" if con_etiqueta else "quien")
         # «correo (Modelo15)», «pass Modelo15» o «contraseña - Modelo15» pueden ser otra cosa: se tapan sin afirmarlo.
-        if re.search(r"[=>→(|\-–—]" if con_etiqueta else r"[=>→(]", m.group("sep")) or resto.lower() in ("pass", "pwd", "pw", "clave"):
+        if re.search(r"[=>→(|\-–—]" if con_etiqueta else r"[=>→(]", m.group("sep")) or resto.lower() in ("pass", "pwd", "pw", "clave") \
+                or not con_etiqueta and re.fullmatch(r"#\w+\W*", m.group("clave")):       # «correo #Oferta2026»
             seguro = False
         return resto + m.group("sep") + _marca(seguro) if tapar else m.group(0)
+
+    def _cierre(m):
+        tapar, seguro = _clave_suelta(m.group("clave").rstrip("*`]>)"))
+        parametro = ">" in m.group("sep") and re.match(r"[a-z_\-]+=", m.group("clave"))      # «<sip:ana@…>;tag=a6c8»
+        lista = re.search(r",\s", m.group("sep")) and _clases(m.group("clave")) < 3           # «<ana@…>, luis2026»
+        if not tapar or parametro or lista or _es_etiqueta(m.group("clave"), _detras(m)):
+            return m.group(0)
+        return m.group("quien") + m.group("sep") + _marca(seguro and bool(re.search(r"[:;|=：]|--", m.group("sep"))))
+
+    def _rayas(m):
+        sep, raya, clave, cola = m.group("sep"), m.group("raya"), m.group("clave"), ""
+        corte = clave.find(raya)
+        if corte >= 3 and (re.search(r"@|//", clave[corte:]) or _clave_suelta(clave[:corte])[0]):
+            clave, cola = clave[:corte], _RE_PAR_RAYAS.sub(_rayas, clave[corte:])
+        tapar, seguro = _clave_suelta(clave)
+        pegado = not re.search(r"\s", sep)
+        if pegado and raya.startswith("---") and re.search(r"[A-Za-z0-9]", clave):
+            tapar, seguro = True, parece_clave(clave)       # «correo----sirenita»: nadie escribe así una frase
+        ruta = raya[0] == m.string[max(0, m.start() - 1):m.start()] == "\\"      # «C:\Users\ana@ejemplo.com\Documentos2»
+        if not tapar or ruta or _es_etiqueta(clave, cola or _detras(m)):
+            return m.group(0)
+        # «#» también es el ancla de una dirección o una etiqueta: sin símbolos en la clave no se afirma.
+        return m.group("quien") + sep + _marca(seguro and (pegado and raya[0] != "#" or _clases(clave) == 3)) + cola
+
+    def _campo(m):
+        clave, sep = m.group("clave"), m.group("sep")
+        if not _clave_suelta(clave)[1]:
+            return m.group(0)
+        antes = m.string[max(0, m.start() - 200):m.start() + 1].rsplit("\n", 1)[-1]
+        despues = m.string[m.end():m.end() + 200].split("\n", 1)[0]
+        # Con coma y espacio puede ser una frase («…, Windows11, …»): hace falta más parecido.
+        frase = sep.startswith(", ") and sep[-1] == " " or sep[-1:] in (",", " ", "") and despues.startswith(", ")
+        if frase and _clases(clave) < 3 or not (_RE_FILA_CON_CORREO.search(antes) or _RE_FILA_CON_CORREO.search(despues)):
+            return m.group(0)
+        return sep + _M2                            # no se sabe qué columna es: se tapa sin afirmarlo
 
     def _ulp_espacios(m):
         if m.group("quien").lower() in _ETIQUETAS_IOC or not _clave_suelta(m.group("clave"))[0]:
@@ -334,7 +436,8 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
         if _es_marcador(clave):
             # «$ecreta99A» empieza como una variable: se tapa, sin afirmar nada.
             return m.group("et") + m.group("sep") + _M2 if _RE_CLAVE_CON_SIMBOLO.fullmatch(clave.strip("\"'")) else m.group(0)
-        return m.group("et") + m.group("sep") + _marca(len(clave.strip("\"'")) >= 4)
+        # «密码：…» puede seguir con una frase: en esos idiomas no hay espacios.
+        return m.group("et") + m.group("sep") + _marca(parece_clave(clave) if "：" in m.group("sep") else len(clave.strip("\"'")) >= 4)
 
     def _secreto(m):
         return m.group(0) if _es_marcador(m.group("clave")) else m.group("et") + m.group("sep") + _M2
@@ -343,11 +446,14 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
     texto = _RE_CLAVE_EN_HOST.sub(_en_host, texto)
     texto = _RE_ULP.sub(_ulp, texto)
     texto = _RE_PAR_CORREO.sub(_correo, texto)
+    texto = _RE_PAR_RAYAS.sub(_rayas, texto)
+    texto = _RE_PAR_CIERRE.sub(_cierre, texto)
     texto = _RE_PAR_FLOJO.sub(_flojo, texto)
     texto = _RE_ULP_ESPACIOS.sub(_ulp_espacios, texto)
     texto = _RE_ETIQUETADA.sub(_etiqueta, texto)
     texto = _RE_ETIQUETA_SUELTA.sub(_flojo, texto)
     texto = _RE_SECRETO.sub(_secreto, texto)
+    texto = _RE_CAMPO.sub(_campo, texto)
     # «usuario:clave» sin correo: si ya se sabe que es una lista de credenciales, todas;
     # si no, solo se tapa lo que tiene pinta de contraseña y no se afirma nada.
     lista = hay
@@ -369,7 +475,7 @@ def ocultar_credenciales(texto: str) -> Tuple[str, bool]:
 
 def _credencial(quien: str) -> str:
     """Forma en que se guarda una credencial hallada: de quién es, sin la contraseña."""
-    return f"{quien} (contraseña oculta)"
+    return quien.strip("*`[]()~#\\-") + " (contraseña oculta)"
 
 
 def sin_contrasena(valor: str) -> str:
@@ -438,7 +544,7 @@ def _is_public_ipv6(ip: str) -> bool:
 _RE_TRAS_ETIQUETA = re.compile(
     r"(?i)(?<![A-Za-z0-9])(?:[\w.\-]{0,40}(?:password|passwd|contrase[nñ]a)|pass|pwd|pw|clave|" + _ETIQUETAS_ES + r")s?\d{0,3}"
     r"[\"']?\s*(?:(?:es|is|era|was)\b)?[\s:=>\-–—→|/\"'«“(]{1,8}$")
-_RE_TRAS_CORREO = re.compile(_CORREO + r"[\"']?(?:\s*[,:;|]\s*|\s+[/\-–—>]+\s+|\s*(?:=>|->|→|=)\s*|\s+)[\"'(]{0,2}$")
+_RE_TRAS_CORREO = re.compile(_CORREO + r"[\"'>\])*`]{0,3}(?:\s*[,:;|：]\s*|\s+[/\-–—>]+\s+|\s*(?:=>|->|→|=|-{2,}|~+|#+|\\+)\s*|\s+)[\"'(]{0,2}$")
 _RE_PEGADO_A_CORREO = re.compile(_CORREO + r"[\"']?:[\"']?$")
 _RE_TRAS_PALABRA = re.compile(r"([\w.\-]{1,64})[\"']?[:;|][\"']?$")
 _RE_LIMITE = re.compile(r"[\s,;:|<>\"'()\[\]{}«»“”]")
@@ -543,6 +649,7 @@ def extract_iocs(text: str, target_domain: str = "") -> Dict[str, Set[str]]:
         palabras[palabra] = ipaddress.ip_address(cand).compressed
         return m.group(0).replace(cand, palabra)
 
+    text = _sin_disfraz(text)
     con_palabras = _RE_IPV6_CANDIDATE.sub(_ipv6, text)
 
     def _in_ipv6(pos: int) -> bool:
@@ -551,14 +658,17 @@ def extract_iocs(text: str, target_domain: str = "") -> Dict[str, Set[str]]:
     # Credenciales con correo o con dirección delante. Solo se anota de quién es.
     ocultado, hay_clave = ocultar_credenciales(con_palabras)
     found["ipv6"].update(ip for palabra, ip in palabras.items() if palabra in ocultado)
-    for m in re.finditer(r"([^\s:;|<>\"']{2,254})[\"']?\s*[:;|]\s*[\"']?" + re.escape(CLAVE_OCULTA), ocultado):
+    for m in re.finditer(r"((?:[^\s:;|<>\"']|" + _APOSTROFO + r"){2,254})[\"']?\s*[:;|]\s*[\"']?" + re.escape(CLAVE_OCULTA), ocultado):
         quien = m.group(1)
+        if re.fullmatch(_ETIQUETA, quien, re.I):
+            continue                                # «correo|Password:…»: el dueño va delante de la etiqueta
         if "@" in quien:
             found["credenciales"].add(_credencial(quien.lower()))
         elif re.search(r"(?:/|\.[A-Za-z]{2,24})\S*[:;|]\s?$", ocultado[max(0, m.start() - 200):m.start()]):
             found["credenciales"].add(_credencial(quien))
 
-    for m in re.finditer("(" + _CORREO + r")[\"']?(?:\s*,\s*|\s+[/\-–—]\s+|\s+)[\"']?" + re.escape(CLAVE_OCULTA), ocultado):
+    for m in re.finditer(_RE_DUENO + r"(?:\\t|%3A|[^\w@.]){1,14}(?:(?i:" + _ETIQUETA + r")[^\w@.]{1,6}(?:(?:es|is)\s+)?)?"
+                         + re.escape(CLAVE_OCULTA), ocultado):
         found["credenciales"].add(_credencial(m.group(1).lower()))
 
     # Emails.
@@ -734,7 +844,7 @@ def export_iocs(ioc_result: Dict, output_dir: str, domain: str,
         writer.writerow(["tipo", "valor"])
         for tipo, values in iocs.items():
             for val in values:
-                writer.writerow([tipo, val])
+                writer.writerow([tipo, celda_csv(val)])
         escribir_atomico(csv_path, buf.getvalue().encode("utf-8"))
         paths["csv"] = csv_path
     except OSError as e:

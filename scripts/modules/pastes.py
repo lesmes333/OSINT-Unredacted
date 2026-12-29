@@ -23,7 +23,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 
 from . import estado
-from .menciones import _buscar_variante, _domain_variants, _extract_hits, extracto_seguro, quitar_resalte
+from .menciones import _buscar_variante, _domain_variants, _extract_hits, extracto_seguro, primero_las_claves, quitar_resalte
 from .tor_utils import clearnet_session, request_with_retry, tor_session
 from .utils import get_logger, ocultar_secretos, run_parallel
 
@@ -172,7 +172,7 @@ def buscar_dominio(domain: str, use_tor: bool = False, info: Dict = None, presup
     for (nombre, plantilla), res in run_parallel(_uno, lista, max_workers=5, label="paste_sites", timeout=presupuesto):
         if isinstance(res, Resultado):
             bien += 1
-            hits += res.hits if plantilla.startswith(GIST) else res.hits[:3]
+            hits += res.hits if plantilla.startswith(GIST) else primero_las_claves(res.hits)
             if res.total > res.vistos:
                 sin_leer.append(f"{nombre}: dice tener {res.total} y se ha podido leer el texto de {res.vistos}")
     if info is not None:

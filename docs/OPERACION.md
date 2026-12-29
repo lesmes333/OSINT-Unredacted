@@ -23,7 +23,7 @@ uv pip compile requirements.txt --universal --python-version 3.12 --generate-has
 pip-audit --require-hashes --disable-pip -r requirements.lock.txt
 ```
 
-La integración continua (`.github/workflows/pruebas.yml`) pasa las pruebas en Python 3.12 y 3.14, busca errores de
+La integración continua (`.github/workflows/pruebas.yml`) pasa las pruebas en Python 3.11, 3.12 y 3.14, busca errores de
 código, comprueba que no haya ficheros internos ni secretos y revisa las dependencias cada lunes. No usa secretos.
 
 ## Hooks de git

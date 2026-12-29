@@ -38,8 +38,9 @@ from .tor_utils import (
     onion_valida,
     request_with_retry,
 )
+from .ioc_extractor import _clave_suelta
 from .menciones import (  # noqa: F401 (también se usan desde aquí)
-    abrir_pagina,
+    TOPE_LECTURA, abrir_pagina, primero_las_claves,
     _RE_ONION, _RE_ONION_CORTADA, _buscar_variante, _domain_variants, _extract_hits, _solo_en_busqueda,
     casar_victima, es_host_propio, extracto_seguro, marca_de, quitar_resalte, tipo_mencion,
 )
@@ -47,6 +48,8 @@ from .telegram_web import (  # noqa: F401 (también se usan desde aquí)
     DARKWEB_BUDGET_S, LEAKSITES_BUDGET_S, TOR_ENGINES_BUDGET_S, _parse_telegram_messages, _presupuesto,
     _telegram_channels, search_telegram, search_telegram_leak_channels,
 )
+
+from .vigilancia import _num
 
 log = get_logger()
 
@@ -524,7 +527,7 @@ def scan_all_ransomware_leaksites(domain: str, max_sites: int = None,
     }
 
 
-RANSOMLOOK_DIAS = int(os.getenv("RANSOMLOOK_DIAS", "365") or 365)
+RANSOMLOOK_DIAS = int(_num("RANSOMLOOK_DIAS", 365))
 
 
 def buscar_ransomlook(domain: str) -> Dict:
@@ -699,7 +702,7 @@ def _resultados_de_motor(html: str, name: str, url_template: str,
                 "fuente":   f"tor_search:{name}",
             })
             break
-        if len(hits) >= 5:
+        if len(hits) >= TOPE_LECTURA:
             break
     # Motores que enlazan los resultados a través de una redirección propia
     # (OnionLand, Excavator): el .onion de destino solo aparece como texto.
@@ -728,9 +731,9 @@ def _resultados_de_motor(html: str, name: str, url_template: str,
                 "enlace": f"http://{destino}", "texto": recorte, "incluye_contrasena": clave,
                 "fuente": f"tor_search:{name}",
             })
-            if len(hits) >= 5:
+            if len(hits) >= TOPE_LECTURA:
                 break
-    return hits
+    return primero_las_claves(hits)
 
 
 _MOTOR_CONTROL = os.getenv("TOR_CONTROL_TERM", "bitcoin")
@@ -1161,15 +1164,50 @@ def punto_de_acceso(url: str) -> str:
     from urllib.parse import urlsplit
     u = str(url or "").strip()
     if u.lower().startswith("android://"):
-        return "app Android: " + u.rsplit("@", 1)[-1].strip("/")
-    partes = urlsplit(u if "://" in u else "//" + u)
-    host = (partes.hostname or "").lower()
+        return "app Android: " + re.split(r"@|://", u)[-1].strip("/")
+    try:
+        partes = urlsplit(u if "://" in u else "//" + u)
+        host = (partes.hostname or "").lower()
+    except ValueError:              # una dirección rota no puede dejar sin leer las demás
+        return u[:80]
     tramos = [t for t in partes.path.split("/") if t]
     if not host:
         return u[:80]
     if tramos and tramos[0].lower() in ("api", "v1", "v2", "v3", "mobile", "auth", "oauth", "admin", "panel"):
         return host + "/" + "/".join(tramos[:2]).lower()
     return host
+
+
+def _sin_valores(parametros: str) -> str:
+    def _uno(p: str) -> str:
+        nombre, _, valor = p.partition("=")
+        if valor.strip("="):
+            return nombre + "=***"
+        return "***" if len(nombre) > 40 or _clave_suelta(nombre)[0] else p         # «?Verano2026!», «?bG9nYW4…==»
+
+    return "&".join(map(_uno, re.split(r"[&;]", parametros)))
+
+
+def url_sin_secretos(url: str) -> str:
+    """Una dirección robada, sin lo que la víctima llevaba dentro: «usuario:clave@» y los valores de
+    los parámetros. Quedan el servidor, la ruta y los nombres, que dicen por dónde entran."""
+    esquema, resto = re.match(r"(?s)([a-z][a-z0-9+.\-]*://)?(.*)", str(url or "").strip(), re.IGNORECASE).groups()
+    esquema = esquema or ""
+    if esquema.lower() == "android://":
+        resto = resto.rsplit("@", 1)[-1]                # «android://firma==@paquete/»
+    resto, con_clave = re.subn(r"^[^/?#]*@", "", resto)
+    servidor = re.split(r"[/?#]", resto, maxsplit=1)[0]
+    if (con_clave or ":" in servidor) and servidor[:1] != "[" and not re.fullmatch(r"(?:[^:]*\.[^:]*|localhost)(?::\d{0,5})?", servidor):
+        # La clave lleva una «/» o una «#» sin codificar: el servidor es lo primero que lo parece tras una arroba.
+        resto = re.sub(r"^.*?@(?=(?:[\w\-]+\.)+[A-Za-z]|\d+\.\d+\.|\[|localhost\b)", "", resto, count=1)
+    base, almohadilla, fragmento = resto.partition("#")
+    base, duda, consulta = base.partition("?")
+    base = re.sub(r";([\w.\-]+)=[^/;]*", r";\1=***", base)
+    base = re.sub(r"\beyJ[\w\-]+(?:\.[\w\-]*){1,2}", "***", base)      # un JWT dentro de la ruta
+    ruta, duda2, consulta2 = fragmento.partition("?")                 # «#/login?token=…» o «#access_token=…»
+    limpia = (esquema + base + duda + _sin_valores(consulta) + almohadilla
+              + (_sin_valores(ruta) if "=" in ruta else ruta) + duda2 + _sin_valores(consulta2))
+    return limpia[:200]
 
 
 def agrupar_por_acceso(urls: List[Dict]) -> List[Dict]:
@@ -1223,18 +1261,14 @@ def check_hudson_rock(domain: str) -> Dict:
             result.update({"status": "respuesta_inesperada", "message": "la respuesta no trae el recuento"})
         elif r.status_code == 200:
             inner = data.get("data") or {}
-            urls = []
-            for u in (inner.get("all_urls") or []):
-                if isinstance(u, dict) and u.get("url"):
-                    urls.append({"url": str(u.get("url"))[:200],
-                                 "tipo": str(u.get("type", "")),
-                                 "ocurrencias": int(u.get("occurrence", 0) or 0)})
-            if not urls:
-                for key, tipo in (("employees_urls", "Employee"), ("clients_urls", "User")):
-                    for u in (inner.get(key) or []):
-                        if isinstance(u, dict) and u.get("url"):
-                            urls.append({"url": str(u.get("url"))[:200], "tipo": tipo,
-                                         "ocurrencias": int(u.get("occurrence", 0) or 0)})
+            crudas = [(u, str(u.get("type", ""))) for u in inner.get("all_urls") or [] if isinstance(u, dict) and u.get("url")]
+            crudas = crudas or [(u, tipo) for key, tipo in (("employees_urls", "Employee"), ("clients_urls", "User"))
+                                for u in inner.get(key) or [] if isinstance(u, dict) and u.get("url")]
+            sumas: Dict[Tuple[str, str], int] = {}      # sin sus parámetros, varias son la misma
+            for u, tipo in crudas:
+                clave = (url_sin_secretos(u["url"]), tipo)
+                sumas[clave] = sumas.get(clave, 0) + int(u.get("occurrence", 0) or 0)
+            urls = [{"url": url, "tipo": tipo, "ocurrencias": n} for (url, tipo), n in sumas.items()]
             urls.sort(key=lambda x: -x["ocurrencias"])
             for u in urls:
                 u["acceso"] = punto_de_acceso(u["url"])

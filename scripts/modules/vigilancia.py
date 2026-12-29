@@ -30,14 +30,17 @@ No prueba ninguna credencial contra ningún sistema, no se registra en ningún
 sitio y Telegram se lee siempre sin unirse (salvo que el operador lo active).
 """
 
+import difflib
 import hashlib
 import html as html_mod
 import ipaddress
 import json
+import math
 import os
 import re
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
@@ -45,7 +48,9 @@ from urllib.parse import quote_plus
 import requests
 
 from . import estado, pastes
-from .ioc_extractor import CLAVE_OCULTA, TEXTO_OCULTO, _clave_suelta, extract_iocs, ocultar_credenciales
+from .ioc_extractor import (
+    CLAVE_OCULTA, RE_CORREO, TEXTO_OCULTO, _clave_suelta, _sin_disfraz, extract_iocs, ocultar_credenciales,
+)
 from .utils import get_logger, is_valid_domain, leer_dominio, motivo_de_red, ocultar_secretos, run_parallel
 from .vigilancia_cache import (  # noqa: F401 (también se usan desde aquí)
     Cache,
@@ -71,18 +76,19 @@ ARCHIVO_DEFECTO = "vigilancia.json"
 TIPOS = ("terminos", "ja3", "correos", "usuarios", "dominios", "ips")
 _SINGULAR = {"terminos": "termino", "ja3": "ja3", "correos": "correo",
              "usuarios": "usuario", "dominios": "dominio", "ips": "ip"}
-
-
-_RE_CORREO = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_CLAVES = TIPOS + ("nombre", "desde", "contexto", "contexto_obligatorio", "descartar")
 
 
 def _num(nombre: str, defecto: float) -> float:
     """Número de una variable de entorno; vacía o mal escrita = valor por defecto."""
     try:
-        return float(os.getenv(nombre, "") or defecto)
+        n = float(os.getenv(nombre, "").strip() or defecto)
+        if math.isfinite(n):
+            return n
     except ValueError:
-        log.warning("   [!] %s no es un número: se usa %s", nombre, defecto)
-        return float(defecto)
+        pass
+    log.warning("   [!] %s no es un número: se usa %s", nombre, defecto)
+    return float(defecto)
 
 
 # ============================================================
@@ -125,6 +131,21 @@ def cargar(ruta: str = None) -> Dict:
 _RE_SKYPE = re.compile(r"(?i)(?:8:)?live:[a-z0-9._\-]+")     # «live:.cid.…»: un usuario, no «usuario:contraseña»
 
 
+def _clave_desconocida(clave: str) -> str:
+    """Lo que se dice de una clave que no existe («correo», «términos»): lo que hay en ella no se busca."""
+    igual = "".join(c for c in unicodedata.normalize("NFKD", clave.strip().lower()) if not unicodedata.combining(c))
+    parecida = difflib.get_close_matches(igual, _CLAVES, 1, 0.7)
+    return (f"la clave «{ocultar_credenciales(clave)[0][:60]}» no existe, y lo que contiene no se busca"
+            + (f"; ¿es «{parecida[0]}»?" if parecida else f" (valen: {', '.join(_CLAVES)})"))
+
+
+def _como_lista(valor) -> Optional[List]:
+    """Un solo elemento escrito sin corchetes vale como lista de uno; None si es otra cosa."""
+    if valor is None or isinstance(valor, list):
+        return valor or []
+    return [valor] if isinstance(valor, (str, int, float)) else None
+
+
 def normalizar(crudo: Dict) -> Dict:
     """Limpia la lista: quita vacíos y repetidos, valida IP, correos y JA3."""
     if not isinstance(crudo, dict):
@@ -134,22 +155,31 @@ def normalizar(crudo: Dict) -> Dict:
                    # Texto libre escrito por una persona: se copia tal cual al informe del incidente.
                    "contexto": " ".join(str(crudo.get("contexto") or "").split()),
                    "descartados": [], "descartar": [], "contexto_obligatorio": {}}
-    for regla in crudo.get("descartar") or []:
+    lista["descartados"] += [_clave_desconocida(str(k)) for k in crudo if str(k) not in _CLAVES and not str(k).startswith("_")]
+    reglas = crudo.get("descartar")
+    for regla in [reglas] if isinstance(reglas, dict) else _como_lista(reglas) or []:
         r = _regla_descarte(regla)
         if r:
             lista["descartar"].append(r)
         else:
             lista["descartados"].append(f"descartar: {str(regla)[:80]}")
     contexto = crudo.get("contexto_obligatorio")
+    if contexto and not isinstance(contexto, dict):
+        lista["descartados"].append('contexto_obligatorio: tiene que ser {"término": ["palabra", …]}')
     for termino, palabras in (contexto.items() if isinstance(contexto, dict) else ()):
-        limpias = [" ".join(str(w).split()) for w in ([palabras] if isinstance(palabras, str) else palabras or []) if str(w).strip()]
+        limpias = [" ".join(str(w).split()) for w in _como_lista(palabras) or [] if str(w).strip()]
         if limpias:
             lista["contexto_obligatorio"][" ".join(str(termino).lower().split())] = limpias
         else:
             lista["descartados"].append(f"contexto_obligatorio: {termino}")
     for tipo in TIPOS:
-        vistos, limpios = set(), []
-        for v in crudo.get(tipo) or []:
+        vistos, limpios, valores = set(), [], _como_lista(crudo.get(tipo))
+        if valores is None:
+            lista["descartados"].append(f"{tipo}: tiene que ser una lista entre corchetes")
+        for v in valores or []:
+            if isinstance(v, (dict, list)):
+                lista["descartados"].append(f"{tipo}: {ocultar_credenciales(str(v))[0][:80]}")
+                continue
             v = " ".join(str(v or "").split())
             if not v or v.startswith("#") or v.lower() in vistos:
                 continue
@@ -160,12 +190,12 @@ def normalizar(crudo: Dict) -> Dict:
                     ipaddress.ip_address(v)
                 except ValueError:
                     ok = False
-            elif tapado != v and not (tipo == "usuarios" and _RE_SKYPE.fullmatch(v)):      # un «correo:contraseña» se mandaría a buscar tal cual
+            elif (CLAVE_OCULTA in tapado or TEXTO_OCULTO in tapado) and not (tipo == "usuarios" and _RE_SKYPE.fullmatch(v)):      # un «correo:contraseña» se mandaría a buscar tal cual
                 lista["descartados"].append(f"{tipo}: {tapado} (parece llevar una contraseña)")
                 continue
             elif tipo == "correos":
-                v = v.lower()
-                ok = bool(_RE_CORREO.fullmatch(v))
+                v = _sin_disfraz(v).lower()
+                ok = bool(RE_CORREO.fullmatch(v))
             elif tipo == "ja3":
                 v = v.lower()
                 ok = bool(re.fullmatch(r"[0-9a-f]{32}", v))
@@ -224,15 +254,23 @@ def vacia(lista: Dict) -> bool:
     return not elementos(lista)
 
 
+_NEGATIVA = (r"no\s+(?:results|matches|posts|threads)|nothing\s+(?:was\s+)?found|not\s+found|(?<![\d.,])0\s+(?:results|resultados)|"
+             r"did\s+not\s+match|returned\s+no|sin\s+resultados|no\s+se\s+(?:ha\s+|han\s+)?encontr|ничего\s+не\s+найдено|"
+             r"не\s+дал\s+результатов|keine\s+(?:ergebnisse|treffer)")
 _RE_ECO = re.compile(
-    r"(?i)(search(ed)?\s+(results?\s+)?for|results?\s+for|no\s+results|nothing\s+found|not\s+found|"
-    r"(?<!\d)0\s+results|did\s+not\s+match|resultados?\s+(de|para)|sin\s+resultados|no\s+se\s+encontr|"
-    r"buscando|you\s+searched|your\s+search|ничего\s+не\s+найдено|результаты\s+поиска)")
+    r"(?i)(search(ed)?\s+(results?\s+)?for|results?\s+for|resultados?\s+(de|para)|buscando|you\s+searched|your\s+search|"
+    r"результаты\s+поиска|" + _NEGATIVA + ")")
 
 
-_RE_SIN_RESULTADOS = re.compile(
-    r"(?i)(no\s+results|nothing\s+found|not\s+found|(?<!\d)0\s+results|did\s+not\s+match|sin\s+resultados|"
-    r"no\s+se\s+encontr|ничего\s+не\s+найдено)")
+_RE_SIN_RESULTADOS = re.compile("(?i)(" + _NEGATIVA + ")")
+# Lo que un buscador cuenta de sí mismo («0.02 seconds», «in 2,345,678 posts», «404»): no son cifras de un volcado.
+_RE_CONTADORES = re.compile(
+    r"(?i)(?<![\w$€.,])(?!0\s+(?:results|resultados)\b)(?:\d[\d.,]*\s*(?:s|ms|secs?|seconds?|segundos?|posts?|threads?|topics?|"
+    r"temas?|foros?|forums?|hilos?|results?|resultados?|engines?|days?|pages?|p[áa]ginas?)|404)\b")
+
+
+# Quien vende algo («25 days old, not found on other forums, 500$») tampoco habla de la búsqueda.
+_RE_VENDE = re.compile(r"(?i)[$€]|\b(?:price|selling|vendo)\b|not\s+found\s+(?:else|any(?:where|\s+other)|(?:on|in)\s+(?:any\s+)?other)")
 
 
 def es_eco(extracto: str, termino: str) -> bool:
@@ -241,11 +279,13 @@ def es_eco(extracto: str, termino: str) -> bool:
     t = re.escape(termino)
     eco, negativa = (rx.pattern.removeprefix("(?i)") for rx in (_RE_ECO, _RE_SIN_RESULTADOS))
     frase = rf"(?P<frase>{eco}[\s\W]{{0,12}})?"
-    for m in re.finditer(frase + t + r"[:;|](?P<detras>[^\s:;|]{4,})", extracto or "", re.IGNORECASE):
+    for m in re.finditer(frase + t + r"(?P<sep>[:;|~#]|-{2,})(?P<detras>[^\s:;|]{4,})", extracto or "", re.IGNORECASE):
         # «correo:contraseña»: aunque no haya nada más escrito, es justo lo que se busca. Pero en
         # «Resultados para X|Buscador» o «No results for X;lang=es» lo de detrás es de la página.
-        detras = m.group("detras")
-        if not m.group("frase") or (_clave_suelta(detras)[0] and not re.match(r"[a-z_]+=", detras, re.IGNORECASE)):
+        # Y sin frase, «Foro|ejemplo.com|Buscar» es un menú, pero «ana@ejemplo.com|sirenita» no.
+        detras, sep = m.group("detras"), m.group("sep")
+        volcado = sep == ":" or sep.startswith("---") or (sep in ";|" and "@" in extracto[max(0, m.start() - 1):m.start("sep")])
+        if (volcado and not m.group("frase")) or (_clave_suelta(detras)[0] and not re.match(r"[a-z_]+=", detras, re.IGNORECASE)):
             return False
     resto = re.sub(t, " ", extracto or "", flags=re.IGNORECASE)
     resto = re.sub(r"[\W_]+", " ", resto).strip()
@@ -258,7 +298,11 @@ def es_eco(extracto: str, termino: str) -> bool:
         return True
     # «X — no results»: una negativa corta lo es aunque el término vaya delante, si no hay cifras por medio:
     # «cuentas de X, 5400 líneas, 2FA not found en la mitad» no habla de la búsqueda.
-    return len(resto) < 160 and bool(re.search(rf"{t}[^\d$€]{{0,60}}{negativa}|{negativa}[^\d$€]{{0,60}}{t}", extracto or "", re.IGNORECASE))
+    limpio = extracto or ""
+    if not _RE_VENDE.search(limpio):
+        limpio = _RE_CONTADORES.sub(" ", limpio)
+    return (len(resto) < 160 and bool(re.search(rf"{t}[^\d$€]{{0,60}}(?:{negativa})|(?:{negativa})[^\d$€]{{0,60}}{t}", limpio, re.IGNORECASE))
+            and not ocultar_credenciales(extracto)[1])
 
 
 def sanear(texto: str, propios: List[str], ancho: int = 300, centro: str = "") -> Tuple[str, bool]:
@@ -294,7 +338,7 @@ def sanear(texto: str, propios: List[str], ancho: int = 300, centro: str = "") -
     if ini:                 # puede empezar a mitad de palabra: esa palabra no se enseña
         trozo = re.sub(r"^\S{1,%d}(?=\s)" % margen, "", trozo)
     trozo, _ = ocultar_credenciales(trozo)
-    trozo = _RE_CORREO.sub(lambda m: m.group(0) if _es_nuestro(m.group(0)) else "<otro correo>", trozo)
+    trozo = RE_CORREO.sub(lambda m: m.group(0) if _es_nuestro(m.group(0)) else "<otro correo>", trozo)
     trozo = re.sub(r"\s+", " ", trozo).strip()
     ini = max(0, _posicion(trozo) - ancho // 3)
     fin = ini + ancho
@@ -386,6 +430,11 @@ def _protegida(html: str) -> bool:
     return len(visible) < 3000 and _looks_blocked(html)
 
 
+def _sin_contestar(contestadas: int, pedidas: int) -> str:
+    """Un término no está buscado del todo porque conteste UN buscador de trece."""
+    return f"contestaron {contestadas} de {pedidas} búsquedas; el resto, sin respuesta o sin tiempo" if contestadas < pedidas else ""
+
+
 def fuente_buscadores_onion(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List[Dict], Dict]:
     nombre = "Buscadores .onion"
     if not ctx.get("tor"):
@@ -426,7 +475,7 @@ def fuente_buscadores_onion(items: List[Dict], propios: List[str], ctx: Dict) ->
     buscados = [i["valor"] for i in items if hechos.get(i["valor"])]
     pendientes = [i["valor"] for i in items if not hechos.get(i["valor"])]
     motivos = [x for x in (f"{len(motores) - len(vivos)} buscador(es) no funcionan" if len(vivos) < len(motores) else "",
-                           "se agotó el tiempo o los buscadores no respondieron" if pendientes else "") if x]
+                           _sin_contestar(sum(hechos.values()), len(tareas))) if x]
     est = _estado(nombre, buscados, pendientes, "ok" if not motivos else "parcial", "; ".join(motivos),
                   len(hits), detalle=f"{len(vivos)} de {len(motores)} buscadores respondían: "
                                      + ", ".join(n for n, _ in vivos),
@@ -478,6 +527,7 @@ def fuente_foros(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List
     cerrojo = threading.Lock()
     respuestas: Dict[Tuple[str, str], List[Dict]] = {}
     nuevas: set = set()
+    sin_listar: Dict[str, int] = {}             # foro → menciones leídas y no guardadas (sin contraseña)
     recortados: Dict[str, List[str]] = {}       # foro → términos con resultados que no se dejan ver
     seguidos = {f["name"]: 0 for f in vivos}
     colas: Dict[str, "queue.Queue"] = {}
@@ -534,6 +584,9 @@ def fuente_foros(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List
                 seguidos[foro["name"]] += 1
                 continue
             seguidos[foro["name"]] = 0
+            if r.get("sin_listar"):
+                with cerrojo:
+                    sin_listar[foro["name"]] = sin_listar.get(foro["name"], 0) + r["sin_listar"]
             limpios = [x for x in (_limpio(h, item["valor"]) for h in r["hits"]) if x]
             with cerrojo:
                 respuestas[(foro["name"], item["valor"])] = limpios
@@ -583,7 +636,8 @@ def fuente_foros(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List
                          "; ".join(motivos), len(hits),
                          detalle="Términos contestados por foro: "
                                  + ", ".join(f"{n} {k}/{len(items)}" for n, k in contestadas.items())
-                                 + "".join(f", {n} ({m})" for n, m in fuera.items()) + nota_sin,
+                                 + "".join(f", {n} ({m})" for n, m in fuera.items()) + nota_sin
+                                 + "".join(f". {n}: {k} menciones más, sin contraseña, no se listan" for n, k in sin_listar.items()),
                          hechas=sum(contestadas.values()), previstas=previstas)
     est["fuentes_caidas"] = [f"foro:{n}" for n in fuera]
     return hits, est
@@ -624,7 +678,7 @@ def fuente_pastes(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[Lis
             hits.extend(res)
     pendientes = [i["valor"] for i in items if i["valor"] not in hechos]
     motivos = [x for x in (f"{len(sitios) - len(vivos)} sitio(s) sin un buscador que funcione" if len(vivos) < len(sitios) else "",
-                           "sin respuesta o sin tiempo" if pendientes else "") if x]
+                           _sin_contestar(contestadas, len(items) * len(vivos))) if x]
     est = _estado(nombre, [i["valor"] for i in items if i["valor"] in hechos], pendientes,
                   "ok" if not motivos else "parcial", "; ".join(motivos),
                   len(hits), detalle=f"{len(vivos)} de {len(sitios)} sitios respondían: "
@@ -1142,7 +1196,7 @@ def fuente_leaksites(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[
     motivos = [x for x in (f"{sin_mirar} sitio(s) sin mirar por tiempo (irán los primeros la próxima vez)" if sin_mirar else "",
                            f"{fallidos} no respondieron, están protegidos o no se pudieron leer" if fallidos else "") if x]
     est = _estado(nombre, valores if leidos else [], [] if leidos else valores,
-                  ("parcial" if sin_mirar else "ok") if leidos else "error",
+                  ("parcial" if motivos else "ok") if leidos else "error",
                   "; ".join(motivos) if leidos else "ningún sitio respondió", len(hits),
                   detalle=f"sitios: {ds.texto_cobertura_leaksites(rec)}; solo la página donde publica cada uno",
                   no_aplica=no_aplica, hechas=leidos, previstas=rec["total"])
@@ -1281,25 +1335,33 @@ def fuente_telegram(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[L
         r = request_with_retry(clearnet_session(), f"https://t.me/s/{canal}?q={quote_plus(item['valor'])}",
                                timeout=15, retries=1, rotate_circuit_on_fail=False, accept_status=(200,))
         # Un canal sin vista pública redirige a su ficha: ahí no hay mensajes que leer.
-        if r is None or "/s/" not in str(getattr(r, "url", "/s/")):
+        if r is None:
             return None
+        if "/s/" not in str(getattr(r, "url", "/s/")):
+            return "sin vista"
         return [_hit(item, "telegram", f"telegram/{canal}", m["text"], propios, url=m["link"], fecha=m["fecha"])
                 for m in ds._parse_telegram_messages(r.text, canal) if aparece(m["text"], item["valor"])]
 
-    hechos, contestadas, previstas = set(), 0, len(items) * len(canales)
-    for (item, _c), res in run_parallel(_uno, [(i, c) for i in items for c in canales], max_workers=6,
+    hechos, contestadas, previstas, sin_vista = set(), 0, len(items) * len(canales), set()
+    for (item, canal), res in run_parallel(_uno, [(i, c) for i in items for c in canales], max_workers=6,
                                          label="vig_telegram", timeout=ctx["presupuestos"]["telegram"]):
-        if isinstance(res, list):
+        if res == "sin vista":
+            sin_vista.add(canal)
+        elif isinstance(res, list):
             hechos.add(item["valor"])
             contestadas += 1
             hits.extend(res)
     pend = [t for t in terminos if t not in hechos]
-    motivo = "; ".join(x for x in (fallo_cliente, "sin respuesta o sin tiempo" if pend else "") if x)
-    return hits, _estado(nombre, [t for t in terminos if t in hechos], pend,
-                         "error" if not hechos else "ok" if not pend and not fallo_cliente else "parcial", motivo, len(hits),
-                         detalle=f"vista web pública (sin sesión de cliente), {len(canales)} canales conocidos; "
-                                 "no descubre canales nuevos",
-                         hechas=min(contestadas, max(0, previstas - 1)) if fallo_cliente else contestadas, previstas=previstas)
+    # Un canal sin vista pública no se lee ni hoy ni mañana: se dice, pero no deja la fuente a medias cada día.
+    cerrados = f"{len(sin_vista)} canal(es) sin vista pública" if sin_vista else ""
+    motivo = "; ".join(x for x in (fallo_cliente, _sin_contestar(contestadas, len(items) * (len(canales) - len(sin_vista)))) if x)
+    est = _estado(nombre, [t for t in terminos if t in hechos], pend,
+                  "error" if not hechos else "parcial" if motivo else "ok", motivo or ("" if hechos else cerrados), len(hits),
+                  detalle=f"vista web pública (sin sesión de cliente), {len(canales)} canales conocidos"
+                          + (f", {cerrados}: {', '.join(sorted(sin_vista))}" if cerrados else "") + "; no descubre canales nuevos",
+                  hechas=min(contestadas, max(0, previstas - 1)) if fallo_cliente else contestadas, previstas=previstas)
+    est["consulta"]["motivo"] = "; ".join(x for x in (motivo, cerrados) if x)
+    return hits, est
 
 
 def fuente_infostealers(items: List[Dict], propios: List[str], ctx: Dict) -> Tuple[List[Dict], Dict]:
@@ -1640,7 +1702,7 @@ def volcar_en_grafo(g, resultado: Dict, con_coincidencias: bool = False) -> None
         return
     raiz = g.add("vigilancia", resultado.get("nombre") or "lista de vigilancia", "input", "trusted")
     for h in list(resultado.get("coincidencias") or []) + list((resultado.get("pivot") or {}).get("coincidencias") or []):
-        fuente = ("pivot:" if h.get("pivot") else "") + h["fuente"]
+        fuente = h["fuente"]        # sin «pivot:»: el mismo foro preguntado dos veces no son dos fuentes
         tier = "" if h.get("verificado") else "unknown"
         k = g.add(_TIPO_ENTIDAD.get(h["tipo"], "termino"), h["termino"], fuente, tier,
                   attrs={"vigilado": True, "incluye_contrasena": bool(h.get("incluye_contrasena"))})

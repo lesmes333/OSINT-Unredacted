@@ -59,7 +59,8 @@ import requests
 
 from . import estado
 from .github_org import sin_comodines
-from .utils import escribir_atomico, motivo_de_red, ocultar_secretos
+from .rdap import es_terminacion, registrable
+from .utils import escribir_atomico, is_valid_domain, motivo_de_red, ocultar_secretos
 
 log = logging.getLogger("osint")
 
@@ -69,7 +70,7 @@ REPOS_NAME = ".codigo_org_repos.json"        # lo leído de cada repositorio, co
 HISTORIAL_NAME = ".codigo_historial.json"
 MAX_FICHERO = 1_500_000
 # Sube cuando cambia lo que se extrae: obliga a releer los repositorios sin cambios.
-VERSION_ANALISIS = 5
+VERSION_ANALISIS = 6
 MAX_DIAS = 7                                 # a partir de aquí la lectura se avisa como antigua
 _CANDADO = threading.RLock()
 
@@ -91,7 +92,7 @@ _RE_FICHERO_SECRETO = re.compile(
 
 _RE_IP = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 _RE_IMAGEN = re.compile(
-    r"""(?:^\s*FROM\s+(?:--platform=\S+\s+)?|\bimage:\s*["']?|\bimage\s*=\s*["'])"""
+    r"""(?:^[ \t]*FROM\s+(?:--platform=\S+\s+)?|\bimage:\s*["']?|\bimage\s*=\s*["'])"""
     r"""([a-z0-9][a-z0-9._/-]*?):(v?\d[\w.-]*)""", re.I | re.M)
 _RE_FQDN = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b", re.I)
 
@@ -99,13 +100,24 @@ _RE_FQDN = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24
 # de un nombre junto (dbPassword, clientSecret). «pass» a secas, solo tras un guion: si no,
 # casaría con «bypass». El «Secret» de Helm (existingSecret, tlsSecret) es el nombre de un objeto.
 _NOMBRE = (r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))(?<!existing)(?<![Pp]ull)(?<!tls)"
-           r"(?i:password|passwd|pwd|(?<=[_-])pass|secret|secret_?key|(?:secret_?)?access_?key|api_?key|auth_?token|"
+           r"(?i:password|pgpassword|passwd|pwd|(?<=[_-])pass|secret|secret_?key|(?:secret_?)?access_?key|api_?key|auth_?token|"
            r"access_?token|client_?secret|private_key)")
+# Lo que hay entre el nombre y el valor: «=», «:», «:=» (Go), y con el tipo en medio: «password: string =» (TS,
+# Kotlin, Rust), «password string =» (Go), «password[] =» (C), «Password { get; set; } =» (C#).
+_ASIGNA = (r"""\b["']?\??\]?\s*(?::=|[:=]|:[ \t]*[\w.<\[|&' ]{0,30}(?i:str)[\w<>\[\]|? ]{0,30}=|[ \t]\*?string[ \t]*=|"""
+           r"""\[\d*\][ \t]*=|\{[ \t]*get;[^}\n]{0,60}\}[ \t]*=)\s*""")
+_CITADO = r"""[@rRbBuU]{0,2}["']([^"'\s]{8,})["']"""
+# Cómo no empieza un valor escrito a mano: así empieza un hueco por rellenar («{0}», «$clave», «%s», «@p1», «:clave»).
+_LITERAL = r"""(?![{<\[(:?*]|\$[A-Za-z_]|%[sdv(]|@\w+(?:[\s;,)&"'<}]|$))"""
+_RE_CONEXION = re.compile(r"(?i)\b(?:server|data source|host|hostname|addr|address|endpoint|accountname|dsn|driver|dbname|"
+                          r"database|initial catalog|user id|uid)\s*=|\bjdbc:")
 
 # (tipo, expresión). El grupo capturado, si lo hay, es el valor: se usa solo para
 # descartar marcadores de ejemplo y se tira.
 _SECRETOS = [
-    ("clave privada", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
+    ("clave privada", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
+    ("clave privada con contraseña", re.compile(r"-----BEGIN ENCRYPTED PRIVATE KEY-----")),  # privado:permitir
+    ("clave privada PGP", re.compile(r"-----BEGIN PGP PRIVATE KEY BLOCK-----")),  # privado:permitir
     ("clave de AWS", re.compile(r"\b(AKIA[0-9A-Z]{16})\b")),
     ("clave de API de Google", re.compile(r"\b(AIza[0-9A-Za-z_-]{35})\b")),
     ("token de GitHub", re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b")),  # privado:permitir
@@ -113,19 +125,48 @@ _SECRETOS = [
     ("clave de Stripe (producción)", re.compile(r"\b(sk_live_[0-9a-zA-Z]{20,})\b")),
     ("clave de SendGrid", re.compile(r"\b(SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})\b")),
     ("cuenta de servicio (JSON)", re.compile(r'"private_key_id"\s*:\s*"([0-9a-f]{20,})"')),
-    ("URL con credenciales", re.compile(r"\b[a-z][a-z0-9+.-]{2,12}://[^\s:/@'\"]{2,}:([^\s:/@'\"${}<>]{6,})@[\w.-]+")),
-    ("contraseña o secreto en claro", re.compile(
-        _NOMBRE + r"""\b["']?\s*[:=]\s*["']([^"'\s]{8,})["']""")),
+    ("URL con credenciales", re.compile(r"\b[a-z][a-z0-9+.-]{2,12}://[^\s:/@'\"]*:([^\s:/@'\"${}<>]{6,})@[\w.-]+")),
+    ("contraseña o secreto en claro", re.compile(_NOMBRE + _ASIGNA + _CITADO)),
     # PHP: define('DB_PASSWORD', '…'). La coma solo vale ahí: en f(password, 'usuario1') no asigna nada.
-    ("contraseña o secreto en claro", re.compile(
-        r"""\b(?i:define)\(\s*["'][\w.-]*?""" + _NOMBRE + r"""["']\s*,\s*["']([^"'\s]{8,})["']""")),
+    ("contraseña o secreto en claro", re.compile(r"""\b(?i:define)\(\s*["'][\w.-]*?""" + _NOMBRE + r"""["']\s*,\s*""" + _CITADO)),
 ]
+# Formatos en los que también se escriben nombres de campo, reglas y rótulos: pasan más filtros.
+_SECRETOS_DUDOSOS = [
+    # PHP, Ruby, Perl: 'password' => '…', :password => '…'. Con el nombre suelto en mitad de una línea
+    # («password => 'x'») es una función de JavaScript, y tras «case», una rama.
+    re.compile(r"""(?m)(?:(?<!case )["'][\w.-]{0,60}?|:\w{0,60}?|^[ \t]*\w{0,60}?)""" + _NOMBRE + r"""\b["']?\s*=>\s*""" + _CITADO),
+    # Docker Compose y similares, todo entre comillas: "DB_PASSWORD=…"
+    re.compile(r"""["'][\w.-]{0,60}?""" + _NOMBRE + r"""=""" + _LITERAL + r"""([^"'\s]{8,})["']"""),
+    # Nombre y valor por separado (Kubernetes, Terraform, web.config): name: DB_PASSWORD, value: "…"
+    re.compile(r"""\b(?:name|key)["']?\s*[:=]\s*["']?[\w.:/-]{0,60}?""" + _NOMBRE
+               + r"""["']?\s*,?\s*["']?\bvalue["']?\s*[:=]\s*""" + _CITADO),
+    # Terraform: variable "db_password" { default = "…" }
+    re.compile(r"""\bvariable\s+["'][\w-]{0,60}?""" + _NOMBRE + r"""["']\s*\{[^{}]{0,400}?\bdefault\s*=\s*""" + _CITADO),
+    # XML: <password>…</password>, <property name="password">…</property>
+    re.compile(r"""<[\w.:-]{0,60}?""" + _NOMBRE + r""">\s*(?:<!\[CDATA\[)?""" + _LITERAL + r"""([^<>\s]{8,}?)(?:\]\]>)?\s*</"""),
+    re.compile(r"""<(?:param|property|entry)\s[^<>]{0,80}?\b(?:name|key)=["'][\w.-]{0,60}?""" + _NOMBRE
+               + r"""["']\s*>\s*""" + _LITERAL + r"""([^<>\s]{8,})\s*</"""),
+]
+# El valor de reserva por si falta la variable: el segundo argumento de getenv, DB_PASSWORD || "…", ${DB_PASSWORD:-…}
+_SECRETOS_DE_RESERVA = [
+    re.compile(r"""\b(?i:getenv\w*|env(?:iron)?|config|setdefault|getproperty)(?:\.\w+)?\(\s*["'][\w.-]{0,60}?""" + _NOMBRE
+               + r"""["']\s*,\s*(?:default\s*=\s*)?""" + _CITADO),
+    re.compile(_NOMBRE + r"""\b(?:["']\s*[)\]]+)?\s*(?:\|\||\?\?|\?:|\bor\b)\s*""" + _CITADO),
+    re.compile(r"""\$\{[\w.-]{0,60}?""" + _NOMBRE + r"""(?::[-=]?|-)(?!\+)""" + _LITERAL + r"""([^}"'\s]{8,200})\}"""),
+]
+# «Server=db;User Id=app;Password=…;»: cuenta si va dentro de unas comillas y junto a un servidor.
+_SECRETO_EN_CONEXION = re.compile(r"""(?i)(?<!\w)(?:password|pwd|accountkey|sharedaccesskey)\s*=\s*""" + _LITERAL
+                                  + r"""([^;&"'\s<>]{8,})""")
+_SECRETOS += [("contraseña o secreto en claro", rx) for rx in (*_SECRETOS_DUDOSOS, *_SECRETOS_DE_RESERVA, _SECRETO_EN_CONEXION)]
 # Lo mismo sin comillas, que es como se escribe en un .env, un compose o un .properties. Solo en
 # esos ficheros: en código, lo que va sin comillas es el nombre de una variable. «#», «,» y «;» son
 # parte del valor si no van los primeros; la «/» solo en una clave en base64 (si no, es una ruta).
 _SECRETO_SIN_COMILLAS = ("contraseña o secreto en claro", re.compile(
     r"""(?m)^[ \t]*(?:-[ \t]+)?(?i:export[ \t]+|env[ \t]+)?[\w.-]*""" + _NOMBRE + r"""[ \t]*[:=][ \t]*"""
     r"""((?=[a-z0-9+/]*[A-Z])[A-Za-z0-9+][A-Za-z0-9+/]{31,}={0,2}|[^\s"'#,;(\[/`][^\s"'(\[/]{7,})[ \t]*(?:[ \t]#.*)?\r?$"""))
+_VALOR_SIN_COMILLAS = ("contraseña o secreto en claro", re.compile(
+    r"""\bname:[ \t]*["']?[\w.-]{0,60}?""" + _NOMBRE + r"""["']?[ \t]*\r?\n[ \t]*value:[ \t]*""" + _LITERAL
+    + r"""([^\s"'#&|>][^\s"']{7,})[ \t]*(?:[ \t]#.*)?(?=\r?$)""", re.M))
 _RE_SIN_COMILLAS = re.compile(r"\.(?:ya?ml|env|properties|ini|cfg|conf|sh|toml)$|(?:^|/)\.env[^/]*$|(?:^|/)dockerfile[^/]*$")
 # «credenciales-bd-2» o «var.clave_db1»: el nombre del secreto o de la variable, no su valor.
 # Igual «DB_PASSWORD_1» (con «VERANO_2026» no basta: tiene que nombrar algo) y el alias de YAML «*clave_db1».
@@ -133,6 +174,15 @@ _RE_NOMBRE_DE_SECRETO = re.compile(
     r"^[a-z]+(?:[-_.][a-z0-9]+)+$|"
     r"^(?=(?:[A-Z0-9]*_){2}|.*(?:PASS|PWD|SECRET|KEY|TOKEN|CLAVE))[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 _RE_ALIAS_YAML = re.compile(r"^\*[\w.-]+$")
+_RE_HABLA_DE_SECRETOS = re.compile(r"(?i)pass|pwd|secret|key|token|clave|cred|auth")
+# Reglas de validación («required|min:8», «trim|min_length[8]», «^(?=.*\d).{8,}$») y clases de PHP («App\\Models\\Token2»).
+_RE_VALIDACION = re.compile(
+    r"^.*(?:\(\?[=!:]|\]\{\d+,?\d*\}|\\[dws][+*{])|"
+    r"^(?:[a-z_]+(?:[:\[][^|]*)?\|)*(?:required(?:_\w+)?|nullable|sometimes|bail|trim|filled|string|confirmed|"
+    r"(?:min|max|between|size|digits|same|different|regex|exists|unique|datetime)(?:_length)?(?=[:\[]))(?:[:\[][^|]*)?(?:\|.*)?$|^\\*(?:[A-Za-z_]\w*\\+)+\w+$")
+# «localdev1», «dev-secret-1»: como valor de reserva, dice que es para el equipo de cada uno.
+_RE_DE_DESARROLLO = re.compile(r"(?i)(?:^|[-_.])(?:dev|local|insecure|default|unsafe|demo|test)"
+                               r"(?:dev|test|elopment|ing|host|user|pass|password|secret|key)?(?![a-z])|not[-_]?(?:so|for)[-_]")
 _RE_RUTA_PRUEBA = re.compile(r"(^|/)(tests?|__tests__|spec|specs|fixtures|mocks?|testdata)/|(^|/)test_[^/]*$|"
                              r"_test\.[a-z]+$|\.spec\.[a-z]+$|\.test\.[a-z]+$|simulator")
 _RE_RUTA_TEXTOS = re.compile(r"(^|/)(l10n|i18n|langs?|locales?|translations?|swagger)(/|[^/]*\.json$)|\.arb$|\.po$|"
@@ -156,31 +206,35 @@ _RE_MARCADOR = re.compile(
     r"(?i)^(x{4,}|\*{4,}|changeme|change_me|example|ejemplo|password|passw0rd|secret|"
     r"(?:your|tu|test|testing)(?:[-_]?\d{0,4}$|[-_]?" + _PALABRA_EJEMPLO + r")|"
     r"<.*>|%\(.*|os\.environ|process\.env|env\(|(?:none|null|true|false|todo)(?![a-z0-9])|dummy|"
-    r"placeholder|12345678|abcdefgh)")
+    r"placeholder|contrase[nñ]a(?![a-zñ0-9])|12345678|abcdefgh)")
 # Valor que se rellena al ejecutar: «${VAR}», «$VAR», «$fila['clave']», «{{ x }}», «{nombre}»,
-# «$(orden)», «@propiedad@» (Maven), «%VARIABLE%» (Windows), «vault:…», «arn:…»; o el resumen de
-# una contraseña («$2b$10$…»), que no está en claro, y una fecha con hora. Un «$» o una llave
-# sueltos («Pa$$w0rd…») son caracteres normales de una contraseña.
+# «$(orden)», «@propiedad@» (Maven), «%VARIABLE%» (Windows), «__Variable__» (Azure), «[YOUR-PASSWORD]»; la
+# dirección en un gestor de secretos («vault:…», «arn:…», «op://…», «projects/x/secrets/…»); lo que no está en
+# claro: el resumen de una contraseña («$2b$10$…») o lo cifrado con SOPS o Jasypt («ENC[…]», «ENC(…)»); y una
+# fecha con hora. Un «$» o una llave sueltos («Pa$$w0rd…») son caracteres normales de una contraseña.
 _RE_REFERENCIA = re.compile(
-    r"\$\{|\$\(|\{\{|#\{|<%|\{[A-Za-z_][A-Za-z_.]{2,}\d{0,2}\}|^\$[A-Za-z_]\w*(?:$|->|\[|[.:/])|^\$\w{1,8}\$|"
-    r"^@[\w.-]+@$|^%[\w.()-]+%$|^(?:vault|arn):|^\d{4}-\d\d-\d\dT\d")
+    r"^ENC[\[(]|\$\{|\$\(|\{\{|#\{|<%|\{[A-Za-z_][A-Za-z_.]{2,}\d{0,2}\}|^\$[A-Za-z_]\w*(?:$|->|\[|[.:/])|^\$\w{1,8}\$|"
+    r"^@[\w.-]+@$|^%[\w.()-]+%$|^__\w+__$|^\[[^\]]*\]$|^(?:vault|arn|ssm|secretsmanager|ref\+\w+):|"
+    r"^(?:op|sm|gcp-?sm|aws-?sm|akv|secrets?|env|file)://|^@Microsoft\.KeyVault\(|^projects/[^/]+/secrets/|^\d{4}-\d\d-\d\dT\d")
 # «forgotPassword: "/api/v1/forgot"»: la dirección de una página, no una contraseña.
 _RE_DIRECCION = re.compile(r"^(?:https?://[^\s@]+|\.{0,2}(?:/(?:[a-z0-9_.-]+|[{:]\w+\}?))+/?)$")
-# La clave de la documentación de AWS («…EXAMPLE») y, en un README, los valores de relleno.
-_RE_CLAVE_DE_MANUAL = re.compile(r"EXAMPLE(?:KEY)?$")
+# La clave de la documentación de AWS («…EXAMPLE»), la del emulador de Azure, que es pública y la
+# misma para todos, y, en un README, los valores de relleno.
+_RE_CLAVE_DE_MANUAL = re.compile(r"EXAMPLE(?:KEY)?$|^Eby8vdM02xNOcq")
 _RE_RELLENO = re.compile(r"(?i)(.)\1{5}|your|example|sample|placeholder|dummy|fake|token|here$|123456789|abcdefgh")
 # Lo que sigue a «BEGIN PRIVATE KEY» cuando la clave está de verdad: una línea larga de base64.
 _RE_CUERPO_CLAVE = re.compile(
-    r"""(?:[\s>"'#*+|]|\\[nr]|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*\n)*([A-Za-z0-9+/=]{48,})""")
+    r"""(?:[\s>"'#*+|]++|\\[nr]|(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID):(?:(?!\\[nr])[^\n]){0,200}(?:\n|\\[nr])){0,30}+([A-Za-z0-9+/=]{48,})""")
 # «Password» seguido de cifras que no son 123… es una contraseña débil, no un ejemplo.
 _RE_CLAVE_DEBIL = re.compile(r"(?i)^(?:password|passw0rd|secret)(?=.*\d{2})")
 _RE_FICHERO_EJEMPLO = re.compile(r"\.(example|sample|template|dist)$", re.I)
 # Línea que DECLARA un nombre como propio (nginx, Terraform), frente a la que solo lo usa.
 _RE_DECLARA = re.compile(r"\b(server_name|hosts|domains?|domain_name|dns_name|common_name|fqdn|"
                          r"subject_alternative_names|zone(?:_name)?)\b", re.I)
-_SUFIJOS_DOBLES = {"com", "org", "net", "gob", "gov", "edu", "nom", "co", "ac"}
 
 
+# Las que pueden ser de un certificado; una PGP, no.
+_CLAVES_TLS = ("clave privada", "clave privada con contraseña")
 _RE_CERT = re.compile(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", re.S)
 
 
@@ -226,10 +280,7 @@ def _linea(texto: str, pos: int) -> int:
 
 def _dominio_base(fqdn: str) -> str:
     """Dominio registrable: api.acme.com → acme.com; api.acme.com.es → acme.com.es."""
-    partes = fqdn.lower().strip(".").split(".")
-    if len(partes) >= 3 and len(partes[-1]) == 2 and partes[-2] in _SUFIJOS_DOBLES:
-        return ".".join(partes[-3:])
-    return ".".join(partes[-2:])
+    return registrable(fqdn.strip("."))
 
 
 def _es_de(host: str, dominios) -> bool:
@@ -279,6 +330,18 @@ def _con_cuerpo(texto: str, pos: int) -> bool:
     return bool(m and len(set(m.group(1))) >= 12)
 
 
+def _en_conexion(texto: str, pos: int, sin_comillas: bool) -> bool:
+    """¿La posición cae dentro de una cadena de conexión? Entre comillas; en un fichero de configuración basta la línea."""
+    ini = max(texto.rfind("\n", 0, pos) + 1, pos - 1000)
+    fin = texto.find("\n", pos)
+    linea, pos = texto[ini:fin if fin >= 0 else None][:2000], pos - ini
+    antes = max(linea.rfind(c, 0, pos) for c in "\"'")
+    if antes >= 0 and linea.count(linea[antes], 0, pos) % 2:
+        despues = linea.find(linea[antes], pos)
+        return bool(_RE_CONEXION.search(linea[antes + 1:despues if despues >= 0 else None]))
+    return sin_comillas and bool(_RE_CONEXION.search(linea))
+
+
 def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str]]:
     """(tipo, línea, gravedad, valor) de cada posible secreto de un texto.
 
@@ -295,7 +358,11 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
     es_app_movil = bool(_RE_RUTA_APP.search(bajo))
     vistos = set()
     sin_comillas = _SECRETO_SIN_COMILLAS[1]
-    for tipo, rx in [*_SECRETOS, *([_SECRETO_SIN_COMILLAS] if _RE_SIN_COMILLAS.search(bajo) else [])]:
+    es_config = bool(_RE_SIN_COMILLAS.search(bajo))
+    for tipo, rx in [*_SECRETOS, *([_SECRETO_SIN_COMILLAS, _VALOR_SIN_COMILLAS] if es_config else [])]:
+        dudoso = rx in _SECRETOS_DUDOSOS or rx in _SECRETOS_DE_RESERVA or rx is _VALOR_SIN_COMILLAS[1]
+        # Con estas cabeceras, un programa que solo las busca en un texto no es una clave.
+        con_cuerpo = es_doc or tipo in ("clave privada con contraseña", "clave privada PGP")
         generico = tipo == "contraseña o secreto en claro"
         if generico and (es_prueba or _RE_RUTA_TEXTOS.search(bajo)):
             continue      # traducciones («password»: «Contraseña») y datos de test
@@ -305,7 +372,13 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
             valor = m.group(1) if m.groups() else ""
             if valor and (_es_marcador(valor) or _RE_CLAVE_DE_MANUAL.search(valor)):
                 continue
-            if es_doc and (_RE_RELLENO.search(valor) if valor else not _con_cuerpo(texto, m.end())):
+            if es_doc and valor and _RE_RELLENO.search(valor) or con_cuerpo and not valor and not _con_cuerpo(texto, m.end()):
+                continue
+            if tipo == "URL con credenciales" and valor.isupper() and _RE_NOMBRE_DE_SECRETO.match(valor):
+                continue
+            if dudoso and _RE_NOMBRE_DE_SECRETO.match(valor) and _RE_HABLA_DE_SECRETOS.search(valor):
+                continue
+            if rx is _SECRETO_EN_CONEXION and not _en_conexion(texto, m.start(), es_config):
                 continue
             if rx is sin_comillas and (_RE_NOMBRE_DE_SECRETO.match(valor)
                                        or bajo.endswith((".yml", ".yaml")) and _RE_ALIAS_YAML.match(valor)):
@@ -313,7 +386,7 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
             # tokenSecret: "DB_PASSWORD_1" nombra dónde está la clave, no es la clave.
             if generico and m.start() and texto[m.start() - 1].isalnum() and _RE_NOMBRE_DE_SECRETO.match(valor):
                 continue
-            if generico and _RE_DIRECCION.match(valor):
+            if generico and (_RE_DIRECCION.match(valor) or _RE_VALIDACION.match(valor)):
                 continue
             # Una contraseña real lleva cifras o símbolos; «Contraseña» o
             # «UserPassword» son texto, no secretos.
@@ -328,9 +401,9 @@ def _iterar_secretos(ruta: str, texto: str) -> Iterator[Tuple[str, int, str, str
                 # En una app móvil esa clave viaja dentro de la app: es pública
                 # por diseño. Lo que hay que comprobar es que esté restringida.
                 gravedad = "info"
-            elif es_prueba:
+            elif es_prueba or rx in _SECRETOS_DE_RESERVA and _RE_DE_DESARROLLO.search(valor):
                 gravedad = "baja"
-            elif generico or es_doc:
+            elif generico or es_doc or tipo == "clave privada con contraseña":
                 gravedad = "media"
             else:
                 gravedad = "alta"
@@ -429,7 +502,7 @@ def _fusionar(total: Dict, parte: Dict) -> None:
 def _certificados_con_clave(total: Dict) -> List[Dict]:
     """Marca como «con clave» también el certificado que tiene una clave privada
     en su misma carpeta (servidor.pem + servidor.key)."""
-    carpetas_con_clave = {os.path.dirname(s["donde"]) for s in total["secretos"] if s["tipo"] == "clave privada"}
+    carpetas_con_clave = {os.path.dirname(s["donde"]) for s in total["secretos"] if s["tipo"] in _CLAVES_TLS}
     for c in total["certificados"]:
         if c.get("con_clave"):
             c.setdefault("clave_en", "el mismo fichero")
@@ -464,7 +537,7 @@ def certificados_en_uso(resumen: Dict, inventarios: List[Dict], hoy: str = None)
         sitios = sorted({x["donde"] for x in resumen["certificados"] if x["huella"] == c["huella"]})
         carpetas = {os.path.dirname(x) for x in sitios}
         claves = sorted({s["donde"] for s in resumen.get("secretos") or []
-                         if s["tipo"] == "clave privada" and os.path.dirname(s["donde"]) in carpetas})
+                         if s["tipo"] in _CLAVES_TLS and os.path.dirname(s["donde"]) in carpetas})
         filas.append({"cn": c["cn"], "caduca_el": c["caduca_el"], "vigente": c["caduca_el"] >= hoy,
                       "hosts": sorted(set(h for h in hosts if h)), "donde": sitios, "claves": claves})
     return sorted(filas, key=lambda f: (not f["hosts"], not f["vigente"], f["cn"]))
@@ -697,7 +770,8 @@ class CodigoOrg:
         except (requests.RequestException, ValueError) as e:
             raise RuntimeError(motivo_de_red(e, 200)) from None
         almacen = self._cargar_repos()
-        dominios = sorted({d.lower() for d in dominios} | (set() if completo else set(almacen.get("dominios") or [])))
+        dominios = sorted({d.lower() for d in dominios} | (set() if completo else
+                                                          {d for d in almacen.get("dominios") or [] if is_valid_domain(d)}))
         almacen["dominios"], almacen["total_repos"] = dominios, len(metas)
         guardados = almacen["repos"]
 
@@ -1303,7 +1377,7 @@ def dominios_sin_vigilar(resumen: Dict, vigilados: List[str], inventarios: List[
     def fuera(dominio: str) -> bool:
         partes = dominio.split(".")
         return len(partes) >= 2 and not _es_de(dominio, vigilados) and dominio not in _DOMINIOS_COMUNES \
-            and not (len(partes) == 2 and partes[0] in _SUFIJOS_DOBLES)      # «com.es» no es de nadie
+            and not es_terminacion(dominio)      # «com.es» no es de nadie
 
     def sube(f: Dict, confianza: str, motivo: str) -> None:
         orden = ("baja", "media", "alta")

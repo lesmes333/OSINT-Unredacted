@@ -34,6 +34,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .arranque import preparar
 from .diagnostics import API_META, _docker_running
 from .intel_store import DB_FILENAME, recuperar
 from .utils import get_logger
@@ -415,9 +416,8 @@ def main(argv=None) -> int:
     ap.add_argument("--copia", action="store_true", help="Copiar también intel.db")
     args = ap.parse_args(argv)
     try:
-        from dotenv import load_dotenv
-        load_dotenv(os.path.join(RAIZ, ".env"))
-    except ImportError:
+        preparar(os.path.join(RAIZ, ".env"))
+    except ImportError:          # sin python-dotenv sigue: es quien dice qué dependencia falta
         pass
     codigo = 0
     if args.copia:

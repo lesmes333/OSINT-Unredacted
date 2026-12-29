@@ -37,7 +37,7 @@ import dns.rdatatype
 import dns.resolver
 
 from . import estado
-from .dominios_parecidos import separar
+from .rdap import registrable
 from .utils import get_logger, make_session, run_parallel
 
 log = get_logger()
@@ -90,6 +90,8 @@ def consultar_dns(nombre: str, tipo: str) -> Respuesta:
             return Respuesta(AUSENTE)
         except Exception:  # noqa: BLE001
             continue
+        if tipo in ("NS", "DS", "DNSKEY") and ans.canonical_name != ans.qname:
+            return Respuesta(AUSENTE)     # es un alias: lo contestado es de la zona a la que apunta
         if ans.rdtype == dns.rdatatype.TXT:
             # Un TXT largo llega troceado: los trozos se unen SIN espacio.
             valores = tuple(b"".join(r.strings).decode("utf-8", "replace") for r in ans)
@@ -157,6 +159,7 @@ class _ContadorSPF:
         self.bucles: List[str] = []
         self.por_rangos: set = set()      # dominios cuyos ip4/ip6 suman casi todo Internet
         self.invalidos: List[str] = []    # términos que no existen: error permanente
+        self.nombres: List[Tuple[str, str]] = []  # (a | mx, nombre) escritos en el SPF del propio dominio
 
     def recorrer(self, registro: str, dominio: str, camino: Tuple[str, ...] = ()) -> str:
         """Suma las consultas del registro y devuelve el calificador de su `all` ('' si no tiene)."""
@@ -184,6 +187,8 @@ class _ContadorSPF:
                 redes.append(red)
             if mecanismo in ("a", "mx", "ptr", "exists", "include"):
                 self.consultas += 1
+            if mecanismo in ("a", "mx") and destino and "%" not in destino and len(camino) == 1:
+                self.nombres.append((mecanismo, destino))
             if mecanismo == "include":
                 abre = self._incluido(destino, camino) == "+" or destino in self.por_rangos
                 if abre and calificador == "+":
@@ -216,6 +221,11 @@ class _ContadorSPF:
             self.rotos.append(destino)
             return ""
         return self.recorrer(registros[0], destino, camino)
+
+
+def _no_existe(mecanismo: str, nombre: str, consultar: Consultor) -> bool:
+    """¿El DNS dice que el «a:» o «mx:» de un SPF no lleva a nada? Con solo IPv6 o sin respuesta, no."""
+    return all(consultar(nombre, t).estado == AUSENTE for t in (("MX",) if mecanismo == "mx" else ("A", "AAAA")))
 
 
 def _spf(dominio: str, consultar: Consultor) -> Dict:
@@ -256,6 +266,9 @@ def _spf(dominio: str, consultar: Consultor) -> Dict:
         out.update(estado="sin_comprobar", detalle="no se pudo leer entero")
     else:
         out.update(estado="debil", detalle="no dice qué hacer con los servidores no autorizados (falta -all o ~all)")
+    sobran = out["nombres_inexistentes"] = sorted({n for m, n in c.nombres if _no_existe(m, n, consultar)})
+    if sobran and out["estado"] == "ok":
+        out["detalle"] += "; incluye nombres que no llevan a ningún servidor: " + ", ".join(sobran)
     return out
 
 
@@ -298,17 +311,17 @@ def _dmarc(dominio: str, consultar: Consultor) -> Dict:
     aplicable = sp if heredado else p
     pct = e.get("pct", "")
     pct_n = int(pct) if pct.isdigit() else 100
-    pruebas = e.get("t", "").lower() == "y" or pct_n == 0
+    pruebas = " y ".join((["t=y"] if e.get("t", "").lower() == "y" else []) + (["pct=0"] if pct_n == 0 else []))
     efectiva = _bajar(aplicable) if pruebas else aplicable
     destinos = [u.strip()[len("mailto:"):].split("!")[0].lower() for u in e.get("rua", "").split(",")
                 if u.strip().lower().startswith("mailto:")]
     out = {**base, "estado": {"none": "solo_vigila", "quarantine": "ok", "reject": "ok"}[efectiva],
            "politica": aplicable, "politica_efectiva": efectiva, "subdominios": sp,
            "inexistentes": np, "heredado_de": origen if heredado else "", "pct": pct_n,
-           "en_pruebas": pruebas, "informes": len(destinos), "informes_sin_permiso": []}
+           "en_pruebas": bool(pruebas), "pruebas_por": pruebas, "informes": len(destinos), "informes_sin_permiso": []}
     # Un buzón de informes en otro dominio tiene que aceptarlos expresamente.
     for dom in sorted({d.rsplit("@", 1)[-1] for d in destinos if "@" in d}):
-        if separar(dom) == separar(origen):
+        if registrable(dom) == registrable(origen):
             continue
         r = consultar(f"{origen}._report._dmarc.{dom}", "TXT")
         if r.estado != SIN_RESPUESTA and not any(v.strip().startswith("v=DMARC1") for v in r.valores):
@@ -421,7 +434,13 @@ def leer_politica_mta_sts(dominio: str) -> Tuple[Optional[str], str]:
         return None, type(e).__name__
 
 
-def _mta_sts(dominio: str, consultar: Consultor, leer_politica) -> Dict:
+def _mx_fuera(mx: Respuesta, patrones: List[str]) -> List[str]:
+    """Servidores de correo que la política no nombra. «*.» cubre exactamente un nivel."""
+    servidores = {v.split()[-1].rstrip(".").lower() for v in mx.valores if v.strip()} - {""}
+    return sorted(s for s in servidores if s not in patrones and "*." + s.partition(".")[2] not in patrones)
+
+
+def _mta_sts(dominio: str, consultar: Consultor, leer_politica, mx: Respuesta) -> Dict:
     r = consultar(f"_mta-sts.{dominio}", "TXT")
     if r.estado == SIN_RESPUESTA:
         return _sin_comprobar()
@@ -436,12 +455,34 @@ def _mta_sts(dominio: str, consultar: Consultor, leer_politica) -> Dict:
     if texto is None:
         return {"estado": "error", "modo": "", "consulta": estado.consulta(estado.PARCIAL, f"política: {motivo}"),
                 "detalle": f"anunciado en DNS, pero no se pudo leer la política ({motivo})"}
-    m = re.search(r"(?mi)^\s*mode\s*:\s*(enforce|testing|none)\s*$", texto)
-    modo = m.group(1).lower() if m else ""
-    detalles = {"enforce": "obliga a cifrar el correo entrante", "testing": "en pruebas: avisa pero no obliga",
-                "none": "desactivado", "": "la política no es válida"}
-    return {"estado": {"enforce": "ok", "testing": "debil", "none": "falta", "": "error"}[modo],
-            "modo": modo, "detalle": detalles[modo], "consulta": ok}
+    campos: Dict[str, List[str]] = {}
+    for linea in texto.splitlines():
+        clave, _, valor = linea.partition(":")
+        campos.setdefault(clave.strip().lower(), []).append(valor.strip().lower())
+    modo = campos.get("mode", [""])[0]
+    if modo not in ("enforce", "testing", "none"):
+        return {"estado": "error", "modo": "", "detalle": "la política no es válida", "consulta": ok}
+    if modo == "none":
+        return {"estado": "falta", "modo": modo, "detalle": "desactivado", "consulta": ok}
+    patrones = [p.rstrip(".") for p in campos.get("mx", []) if p]
+    faltan = [n for n, bien in (("version: STSv1", campos.get("version", [""])[0] == "stsv1"), ("mx", patrones),
+                                ("max_age", re.fullmatch(r"\d{1,10}", campos.get("max_age", [""])[0]))) if not bien]
+    if faltan:
+        return {"estado": "error", "modo": modo, "consulta": ok,
+                "detalle": f"a la política le falta {' y '.join(faltan)}, que es obligatorio: quien envía no la tiene en cuenta"}
+    out = {"estado": "ok", "modo": modo, "detalle": "obliga a cifrar el correo entrante", "consulta": ok} if modo == "enforce" \
+        else {"estado": "debil", "modo": modo, "detalle": "en pruebas: avisa pero no obliga", "consulta": ok}
+    if mx.estado == SIN_RESPUESTA:
+        out["consulta"] = estado.consulta(estado.PARCIAL, "no se pudo contrastar la política con los servidores de correo")
+        return out
+    fuera = _mx_fuera(mx, patrones)
+    if fuera:
+        out.update(mx_fuera=fuera, detalle=f"faltan en la política servidores que reciben el correo ({', '.join(fuera)}): " + (
+            "quien aplica MTA-STS no les entrega los mensajes" if modo == "enforce" else
+            "está en pruebas, pero al pasarla a enforce se perdería correo"))
+        if modo == "enforce":
+            out["estado"] = "error"
+    return out
 
 
 def _tls_rpt(dominio: str, consultar: Consultor) -> Dict:
@@ -455,14 +496,19 @@ def _tls_rpt(dominio: str, consultar: Consultor) -> Dict:
 
 def _dnssec(dominio: str, consultar: Consultor) -> Dict:
     # Un subdominio sin zona propia va firmado con la del dominio del que cuelga.
-    registrable = ".".join(separar(dominio))
+    tope = registrable(dominio)
     partes = dominio.split(".")
     ds = clave = None
     for i in range(len(partes) - 1):
         zona = ".".join(partes[i:])
         ds, clave = consultar(zona, "DS"), consultar(zona, "DNSKEY")
-        if zona == registrable or not (ds.estado == clave.estado == AUSENTE):
+        if zona == tope or not (ds.estado == clave.estado == AUSENTE):
             break
+        propia = consultar(zona, "NS").estado
+        if propia == SIN_RESPUESTA:
+            return _sin_comprobar()
+        if propia == PRESENTE:
+            break     # tiene zona propia y no está firmada: la firma de más arriba no la cubre
     if ds is None:
         return _sin_comprobar()
     ok = estado.consulta(estado.OK)
@@ -490,13 +536,19 @@ def _caa(dominio: str, consultar: Consultor) -> Dict:
         if r.estado == SIN_RESPUESTA:
             return _sin_comprobar()
         if r.valores:
-            emisores = sorted({m.group(1).split(";")[0].strip() or "(ninguna)" for v in r.valores
-                               for m in [re.match(r'^\d+\s+issue(?:wild)?\s+"([^"]*)"', v, re.I)] if m})
-            if not emisores:
+            # {etiqueta: autoridades}. Un valor vacío («;») prohíbe emitir a todas.
+            reglas: Dict[str, set] = {}
+            for m in (re.match(r'^\d+\s+(issue|issuewild)\s+"([^"]*)"', v, re.I) for v in r.valores):
+                if m:
+                    reglas.setdefault(m.group(1).lower(), set()).add(m.group(2).split(";")[0].strip())
+            quien = {k: ", ".join(sorted(v - {""})) or "ninguna" for k, v in reglas.items()}
+            if "issue" not in reglas:
                 return {"estado": "debil", "emisores": [], "consulta": estado.consulta(estado.OK),
-                        "detalle": "hay CAA, pero no limita qué autoridad puede emitir"}
-            return {"estado": "ok", "emisores": emisores, "consulta": estado.consulta(estado.OK),
-                    "detalle": "solo pueden emitir: " + ", ".join(emisores)}
+                        "detalle": "solo limita los certificados comodín; los normales los puede emitir cualquier autoridad"
+                        if reglas else "hay CAA, pero no limita qué autoridad puede emitir"}
+            return {"estado": "ok", "emisores": sorted(reglas["issue"] - {""}), "consulta": estado.consulta(estado.OK),
+                    "detalle": "solo pueden emitir: " + quien["issue"]
+                    + (f"; certificados comodín: {quien['issuewild']}" if "issuewild" in quien else "")}
     return {"estado": "falta", "emisores": [], "consulta": estado.consulta(estado.OK),
             "detalle": "cualquier autoridad puede emitir certificados del dominio"}
 
@@ -511,6 +563,7 @@ def _problemas(dominio: str, c: Dict[str, Dict], recibe: Optional[bool]) -> List
         out.append({"control": control, "prioridad": prioridad, "texto": texto, "accion": accion})
 
     spf, dmarc, dkim = c["spf"], c["dmarc"], c["dkim"]
+    ya_publicada = f"la política {dmarc.get('politica')} ya está publicada, pero en modo pruebas se aplica un nivel menos."
     if dmarc["estado"] == "falta" and recibe is False and spf.get("final") == "-all" and spf["estado"] == "ok":
         # No envía ni recibe: no hay correo legítimo que vigilar antes de rechazarlo todo.
         aviso("DMARC", "Media", "Falta DMARC: el dominio no usa correo, pero nada pide a los receptores que rechacen el que lo suplante.",
@@ -522,19 +575,38 @@ def _problemas(dominio: str, c: Dict[str, Dict], recibe: Optional[bool]) -> List
     elif dmarc["estado"] == "error":
         aviso("DMARC", "Alta", f"DMARC no se aplica: {dmarc['detalle']}.", "Dejar un único registro DMARC.")
     elif dmarc["estado"] == "solo_vigila":
+        por = dmarc["pruebas_por"]
+        if por and dmarc["politica"] != "none":
+            accion = f"Revisar en los informes que el correo legítimo pasa y quitar {por}: {ya_publicada} Después se puede subir a reject."
+        else:
+            accion = "Revisar en los informes que el correo legítimo pasa y subir la política a quarantine y después a reject." \
+                     + (f" Quitar también {por}: mientras siga, se aplica un nivel menos del que se pida." if por else "")
         aviso("DMARC", "Alta", "DMARC solo vigila: un correo que suplante al dominio se entrega igual."
-              + (" Está en modo pruebas." if dmarc.get("en_pruebas") else ""),
-              "Revisar en los informes que el correo legítimo pasa y subir la política a quarantine y después a reject.")
+              + (" Está en modo pruebas." if por else ""), accion)
     elif dmarc["estado"] == "ok":
-        if dmarc["subdominios"] == "none" and not dmarc["heredado_de"]:
-            aviso("DMARC", "Media", "La política no cubre los subdominios (sp=none): se puede suplantar "
-                  f"cualquier nombre de tipo algo.{dominio}.", "Quitar sp=none o subirlo a quarantine o reject.")
+        if not dmarc["heredado_de"] and "none" in (dmarc["subdominios"], dmarc["inexistentes"]):
+            np_puesto = _etiquetas(dmarc["registro"]).get("np", "").lower() == "none"
+            if dmarc["subdominios"] != "none":
+                aviso("DMARC", "Media", "La política no cubre los subdominios que no existen (np=none): se puede suplantar "
+                      f"un nombre inventado de tipo algo.{dominio}.", "Quitar np=none o subirlo a reject.")
+            elif dmarc["inexistentes"] != "none":
+                aviso("DMARC", "Media", "La política no cubre los subdominios que existen (sp=none): se pueden suplantar, "
+                      "aunque no los inventados.", "Quitar sp=none o subirlo a quarantine o reject.")
+            else:
+                aviso("DMARC", "Media", "La política no cubre los subdominios (sp=none): se puede suplantar "
+                      f"cualquier nombre de tipo algo.{dominio}.",
+                      f"Quitar sp=none{' y np=none' if np_puesto else ''} o subirlo a quarantine o reject.")
+        elif dmarc["pruebas_por"] and not dmarc["heredado_de"] and "quarantine" in (dmarc["subdominios"], dmarc["inexistentes"]):
+            cuales = "" if dmarc["subdominios"] == "quarantine" else " que no existen"
+            aviso("DMARC", "Media", f"La política de los subdominios{cuales} es quarantine y, con {dmarc['pruebas_por']}, no se aplica: "
+                  f"se puede suplantar un nombre de tipo algo.{dominio}.", f"Cuando los informes estén limpios, quitar {dmarc['pruebas_por']}.")
         if 0 < dmarc["pct"] < 100:
             aviso("DMARC", "Media", f"La política solo se pide para el {dmarc['pct']} % de los mensajes (pct).",
                   "Quitar la etiqueta pct; el estándar actual ya no la contempla.")
         if dmarc["politica_efectiva"] == "quarantine":
+            por = dmarc["pruebas_por"]
             aviso("DMARC", "Baja", "Los correos falsos van a la carpeta de no deseados en vez de rechazarse.",
-                  "Cuando los informes estén limpios, subir a p=reject.")
+                  "Cuando los informes estén limpios, " + (f"quitar {por}: {ya_publicada}" if por else "subir a p=reject."))
     if dmarc["estado"] in ("ok", "solo_vigila"):
         if not dmarc["informes"]:
             # Un dominio que no usa correo y ya lo rechaza todo apenas los necesita.
@@ -558,6 +630,12 @@ def _problemas(dominio: str, c: Dict[str, Dict], recibe: Optional[bool]) -> List
               "Corregirlo: un solo registro, bien escrito, 10 consultas DNS como mucho y sin dominios que ya no existan.")
     elif spf["estado"] == "debil":
         aviso("SPF", "Media", f"El SPF {spf['detalle']}.", "Terminarlo en -all.")
+    sobran = spf.get("nombres_inexistentes") or []
+    if len(sobran) > 2:     # la norma recomienda admitir dos consultas vacías (RFC 7208, 4.6.4)
+        aviso("SPF", "Baja", f"El SPF incluye {len(sobran)} nombres que no llevan a ningún servidor ({', '.join(sobran)}): "
+              "algunos receptores lo dan por erróneo.", "Quitarlos del SPF"
+              + (" o corregirlos: «mx:» solo vale para un nombre con registro MX; para un servidor suelto es «a:»."
+                 if any(f"mx:{n}" in spf["registro"].lower() for n in sobran) else "."))
     if dkim["estado"] == "debil":
         aviso("DKIM", "Alta", "Hay claves DKIM de menos de 1024 bits, que se pueden romper.",
               "Generar claves de 2048 bits.")
@@ -571,11 +649,19 @@ def _problemas(dominio: str, c: Dict[str, Dict], recibe: Optional[bool]) -> List
         aviso("DNSSEC", "Baja", "El DNS del dominio no está firmado (DNSSEC).", "Valorar activarlo en el proveedor de DNS.")
     if c["caa"]["estado"] in ("falta", "debil"):
         aviso("CAA", "Baja", f"CAA: {c['caa']['detalle']}.",
-              "Publicar un CAA con las autoridades que se usan de verdad.")
+              "Publicar un CAA con las autoridades que se usan de verdad." if c["caa"]["estado"] == "falta" else
+              "Añadir al CAA un registro issue por cada autoridad que se usa de verdad.")
     if recibe is not False:
         if c["mta_sts"]["estado"] == "error":
-            aviso("MTA-STS", "Media", f"MTA-STS mal configurado: {c['mta_sts']['detalle']}.", "Corregir la política publicada.")
-        elif c["mta_sts"]["estado"] in ("falta", "debil"):
+            aviso("MTA-STS", "Media", f"MTA-STS mal configurado: {c['mta_sts']['detalle']}.",
+                  f"Hacer que https://mta-sts.{dominio}/.well-known/mta-sts.txt entregue la política." if not estado.comprobado(c["mta_sts"]) else
+                  ("Añadir esos servidores a la política (una línea mx: por cada uno)" if c["mta_sts"].get("mx_fuera")
+                   else "Corregir la política publicada") + f" y cambiar el id del registro _mta-sts.{dominio}, para que se vuelva a leer.")
+        elif c["mta_sts"]["estado"] == "debil":
+            aviso("MTA-STS", "Baja", f"MTA-STS: {c['mta_sts']['detalle']}; el cifrado del correo entrante se puede degradar.",
+                  ("Añadir esos servidores a la política (una línea mx: por cada uno) y después" if c["mta_sts"].get("mx_fuera")
+                   else "Cuando los informes TLS-RPT no den fallos,") + " pasarla de testing a enforce y cambiar el id del registro.")
+        elif c["mta_sts"]["estado"] == "falta":
             aviso("MTA-STS", "Baja", f"MTA-STS: {c['mta_sts']['detalle']}; el cifrado del correo entrante "
                   "se puede degradar.", "Publicar la política en modo testing y pasarla a enforce.")
         if c["tls_rpt"]["estado"] == "falta":
@@ -626,7 +712,7 @@ def analizar_correo_dns(domain: str, consultar: Optional[Consultor] = None,
         "spf": lambda: _spf(domain, consultar),
         "dkim": lambda: _dkim(domain, consultar, selectores),
         "dmarc": lambda: _dmarc(domain, consultar),
-        "mta_sts": lambda: _mta_sts(domain, consultar, leer_politica),
+        "mta_sts": lambda: _mta_sts(domain, consultar, leer_politica, mx),
         "tls_rpt": lambda: _tls_rpt(domain, consultar),
         "dnssec": lambda: _dnssec(domain, consultar),
         "caa": lambda: _caa(domain, consultar),

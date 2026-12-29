@@ -62,12 +62,6 @@ TERMINACIONES = ("com", "es", "net", "org", "io", "co", "app", "eu", "info", "bi
                  "uk", "fr", "pt", "it", "de", "cat", "com.es", "co.uk", "com.mx", "com.co", "energy", "support",
                  "help", "email", "digital", "services", "center", "vip", "icu", "sbs", "cfd", "ru", "cn")
 
-# Terminaciones de dos etiquetas. No es la lista pública completa: con otra, pasar el
-# dominio base ya separado no hace falta, solo se generan variantes menos útiles.
-_COMPUESTAS = {f"{a}.{b}" for a in ("com", "org", "net", "edu", "gob", "gov", "nom", "co")
-               for b in ("es", "uk", "mx", "ar", "br", "co", "pt", "pe", "cl", "ve", "ec", "au", "nz", "za", "tr",
-                         "pl", "in", "jp", "kr", "il", "cn", "tw", "sg", "my", "ph", "vn")}
-
 _PARECIDOS = {"o": ("0",), "0": ("o",), "l": ("1", "i"), "1": ("l", "i"), "i": ("1", "l", "j"), "m": ("rn", "nn"),
               "rn": ("m",), "nn": ("m",), "w": ("vv",), "vv": ("w",), "d": ("cl",), "cl": ("d",), "e": ("3",),
               "a": ("4",), "s": ("5", "z"), "z": ("s", "2"), "g": ("q", "9"), "q": ("g",), "b": ("6", "8"),
@@ -91,7 +85,7 @@ _APARCADO = ("sedoparking.com", "parkingcrew.net", "bodis.com", "above.com", "af
 def separar(dominio: str) -> Tuple[str, str]:
     """(nombre, terminación) del dominio registrable: app.acme.com.es → (acme, com.es)."""
     partes = dominio.strip().lower().rstrip(".").split(".")
-    n = 2 if len(partes) > 2 and ".".join(partes[-2:]) in _COMPUESTAS else 1
+    n = 2 if len(partes) > 2 and rdap.es_terminacion(".".join(partes[-2:])) else 1
     return (partes[-n - 1] if len(partes) > n else ""), ".".join(partes[-n:])
 
 

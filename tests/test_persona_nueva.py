@@ -118,6 +118,11 @@ class Preguntas(unittest.TestCase):
 
 
 class RedSinMirar(unittest.TestCase):
+    def setUp(self):         # main carga el .env de quien pasa las pruebas, que puede tenerla a 0
+        p = mock.patch.dict(os.environ, {"COMPROBAR_RED": "1"})
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_no_se_da_por_buena(self):
         red._controles.cache_clear()
         self.addCleanup(red._controles.cache_clear)

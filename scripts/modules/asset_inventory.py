@@ -597,7 +597,7 @@ def _host_de_url(url: str) -> str:
 def classify_web_state(activo: Dict, huellas: Dict[str, Dict], propios: Sequence[str] = ()) -> Dict:
     """Resume en una palabra cómo responde el servicio web de un activo.
 
-        ok                 → 2xx en 443 (o en 80 si no hay 443)
+        ok                 → 2xx en 443, u otro 4xx (400, 405, 429…): contesta alguien, y el detalle lo dice
         redirige           → 3xx dentro del mismo dominio (http→https, www…)
         migrado            → 3xx a otro dominio PROPIO (p. ej. ejemplo.com → ejemplo.net)
         redirige_fuera     → 3xx a un dominio ajeno
@@ -710,6 +710,12 @@ def classify_web_state(activo: Dict, huellas: Dict[str, Dict], propios: Sequence
                                f"(HTTP {st} «{principal.get('cuerpo', '')[:40]}»)"}
         return {"estado": "caido", "detalle": _detalle_http(st, principal.get("titulo", ""))
                 + (", lo mismo que a un nombre inventado" if como_inventado else "")}
+    if 400 <= st < 500:
+        # Sin haber mirado el 443 no se puede decir que falte el HTTPS.
+        if r443 is None and activo.get("puertos_comprobados") and 443 not in puertos_abiertos and not _tls_valido(activo):
+            return {"estado": "solo_http", "detalle": f"sin HTTPS; en :80 contesta HTTP {st}"}
+        return {"estado": "ok", "detalle": f"HTTP {st}: ha limitado nuestras peticiones" if st == 429
+                else f"HTTP {st} en la raíz: puede ser una API"}
     return {"estado": "ok", "detalle": f"HTTP {st}"}
 
 

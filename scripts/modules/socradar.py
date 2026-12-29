@@ -52,6 +52,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import estado
 from .ioc_extractor import ocultar_credenciales
 from .utils import escribir_atomico, get_logger, make_session, motivo_de_red, ocultar_secretos
+from .vigilancia import _num
 
 log = get_logger()
 
@@ -557,10 +558,7 @@ class SocRadar:
         if not self.is_configured():
             return _con_consulta({"status": "no_api_key", "message": "Configura SOCRadar en .env"})
         target = target.strip()
-        try:
-            dias = max(1, int(os.getenv("SOCRADAR_IDENTITY_DAYS", "365") or 365))
-        except ValueError:
-            dias = 365
+        dias = max(1, int(_num("SOCRADAR_IDENTITY_DAYS", 365)))
         nombre = f"identity2_{dias}_{target}"
         cached = self._cache_get(nombre)
         if cached:

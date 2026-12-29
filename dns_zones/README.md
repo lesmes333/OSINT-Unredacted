@@ -30,7 +30,7 @@ Si la descarga falla se conserva la copia anterior y el informe lo dice.
 | **Consola de Route 53** (exportar registros) | Hosted zone → *Export* (o copiar/pegar la lista) | `[{"name": "a.ejemplo.com.", "type": "A", "ttl": "300", "value": "1.2.3.4", "set_id": ""}, …]`. Los alias llegan como `"value": "ALIAS d123.cloudfront.net."` |
 | **AWS CLI** | `aws route53 list-resource-record-sets --hosted-zone-id Z… > dns_zones/ejemplo.com.json` | `{"ResourceRecordSets": [...]}` |
 | **BIND / cli53** | `cli53 export ejemplo.com > dns_zones/ejemplo.com.txt` | `a.ejemplo.com. 300 IN A 1.2.3.4` |
-| **CSV** | Exportación con cabecera `name,type,ttl,value` (o la de la consola AWS) | — |
+| **CSV** | Exportación con cabecera `name,type,ttl,value` (o la de la consola AWS), separada por comas, `;` (Excel en español) o tabuladores | — |
 
 Si el JSON está **incompleto** (un copiar/pegar a medias), la herramienta rescata
 los registros completos que encuentre y avisa de que la zona es parcial.
@@ -65,6 +65,7 @@ se comprueba en cada escaneo aunque CT logs o el DNS pasivo no lo recuerden
 Desde fuera un servicio puede parecer muerto (error 500 en la raíz, el 403 por
 defecto del balanceador…) y estar en uso por una app o una integración. Cuando
 alguien de la casa lo confirma, se apunta aquí: `nombre<TAB>motivo`, una línea por
-nombre (`intranet.ejemplo.com	lo usa contabilidad`). La higiene DNS nunca
+nombre (`intranet.ejemplo.com	lo usa contabilidad`; también vale separar con
+espacios, coma o `;`). La higiene DNS nunca
 propone borrar lo que figure en esta lista: si iba a BORRAR pasa a ARREGLAR, y
 de las demás acciones desaparece el «o borrar el DNS si ya no se usa».

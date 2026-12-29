@@ -5,16 +5,16 @@ import sys
 import unicodedata
 
 from . import ui
-from .utils import get_logger, is_valid_domain, leer_dominio, ocultar_secretos, sin_control
+from .utils import dominio_a_analizar, get_logger, is_valid_domain, leer_dominio, ocultar_secretos, sin_control
 
 log = get_logger()
 
 
 CODIGOS_SALIDA = """Códigos de salida:
   0    terminado y con todos los informes escritos
-  1    terminado, pero un dominio, una fase o un informe falló o no acabó a tiempo. Una
-       fuente que no contesta no cuenta: sale en el informe como «sin comprobar»
-  2    petición incorrecta (falta un fichero, un valor no vale)
+  1    terminado, pero un dominio (también uno mal escrito), una fase o un informe falló o no
+       acabó a tiempo. Una fuente que no contesta no cuenta: sale en el informe como «sin comprobar»
+  2    petición incorrecta (falta un fichero, un valor no vale, una opción pide otra que no está)
   3    no se ha empezado: sin espacio en disco, sin permiso para escribir en la carpeta de
        salida, sin dependencias, sin red o porque ningún dominio existe
   4    no se ha empezado: hay otra ejecución en marcha sobre la misma carpeta
@@ -73,8 +73,9 @@ def parse_args(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=CODIGOS_SALIDA,
     )
     p.add_argument("domain", nargs="?", help="Dominio a analizar (también admite -d).")
-    p.add_argument("-d", "--domain", dest="domain_opt", help="Dominio a analizar.")
-    p.add_argument("-f", "--file", help="Archivo con una lista de dominios (uno por línea).")
+    p.add_argument("-d", "--domain", dest="domain_opt", action="append", help="Dominio a analizar. Se puede repetir.")
+    p.add_argument("-f", "--file", action="append",
+                   help="Archivo con una lista de dominios (uno por línea). Se puede repetir.")
 
     p.add_argument(
         "--fingerprint", action=argparse.BooleanOptionalAction, default=None,
@@ -86,7 +87,8 @@ def parse_args(argv=None):
     )
     p.add_argument(
         "--tor", action="store_true",
-        help="Capa avanzada: crawling .onion vía Tor (requiere Tor en :9050). Desactivada por defecto.",
+        help="Capa avanzada: crawling .onion vía Tor (requiere Tor en :9050). Desactivada por defecto. Se añade a "
+             "--darkweb, --all, --solo-vigilancia, --diario o --emails-file: sola no hace nada.",
     )
     p.add_argument(
         "--socradar", action=argparse.BooleanOptionalAction, default=None,
@@ -165,7 +167,7 @@ def parse_args(argv=None):
         help="Peticiones a Netlas por dominio y ejecución (0 = solo caché; def. 10; plan Community 50/día).",
     )
     p.add_argument(
-        "--vigilancia", metavar="RUTA", default=None,
+        "--vigilancia", metavar="RUTA", default=None, type=_ruta,
         help="Lista de vigilancia (términos, correos, usuarios, IP, JA3 y dominios) que se busca en todas las "
              "capas de exposición y dark web. Def: vigilancia.json si existe (VIGILANCIA_FILE). Formato en "
              "vigilancia.example.json.",
@@ -257,11 +259,120 @@ def parse_args(argv=None):
     g = p.add_mutually_exclusive_group()
     g.add_argument("-q", "--quiet", action="store_true", help="Menos salida: sin el banner ni el detalle de cada consulta.")
     g.add_argument("-v", "--verbose", action="store_true", help="Salida detallada (debug).")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    # Aquí no basta con avisar: lo que se haría (un escaneo completo) no es lo que se ha pedido.
+    if (args.fuentes is not None or args.reintentar) and not args.solo_vigilancia:
+        p.error("--fuentes y --reintentar solo valen con --solo-vigilancia")
+    if args.fecha_corte is not None and not args.emails_file:
+        p.error("--fecha-corte solo vale con --emails-file")
+    return args
+
+
+# Modos que van solos, en el orden en que los atiende main(), y las opciones que usa cada uno.
+_MODOS = (("--emails-file", "emails_file", ("--tor", "--vigilancia", "--sin-cache")),
+          ("--diario", "diario", ("-d/-f", "--tor", "--vigilancia", "--sin-cache")),
+          ("--solo-vigilancia", "solo_vigilancia", ("--tor", "--pivot", "--vigilancia", "--sin-cache")),
+          ("--shodan-compare", "shodan_compare", ("-d/-f",)),
+          ("--reanudar", "reanudar", ("-d/-f",)))        # sus dominios cuentan como propios
+
+
+def avisar_sin_efecto(args, fases: dict = None) -> None:
+    """Dice qué opciones pedidas no van a hacer nada. No activa nada por su cuenta: gastaría un
+    tiempo y una cuota que nadie ha pedido.
+
+    Sin `fases` mira los modos que van solos; con ellas ({"fp", "dw", "sr"}: ¿se hace?), un escaneo."""
+    puestas = {"-d/-f": any(_pedidos(args)), "--tor": args.tor, "--pivot": args.pivot, "--browser": args.browser,
+               "--vigilancia": args.vigilancia, "--sin-cache": args.sin_cache, "--all": args.all, "--darkweb": args.darkweb,
+               "--fingerprint": args.fingerprint, "--socradar": args.socradar, "--socradar-credits": args.socradar_credits,
+               "--extra-ports": args.extra_ports}
+
+    def decir(opciones, motivo: str) -> None:
+        sobran = [o for o in opciones if puestas[o]]
+        if sobran:
+            ui.warn(f"Sin efecto: {', '.join(sobran)}. {motivo}")
+
+    if fases is None:
+        modos = [m for m in _MODOS if getattr(args, m[1])]
+        if modos:
+            modo, _, usa = modos[0]
+            decir([o for o in puestas if o not in usa], f"Con {modo} no se usa.")
+            if modos[1:]:
+                ui.warn(f"Solo se hace {modo}. Aparte hay que lanzar: {', '.join(m[0] for m in modos[1:])}")
+        return
+    if not fases["dw"]:
+        decir(("--tor", "--pivot", "--browser", "--vigilancia", "--sin-cache"),
+              "Solo sirve al mirar la dark web, y en este escaneo no se mira: "
+              + ("quita --no-darkweb." if args.darkweb is False else "añade --darkweb o --all."))
+    if not fases["sr"]:
+        decir(("--socradar-credits",), "Hace falta también --socradar, con su clave en .env.")
+    if args.no_portscan or not args.inventario:
+        decir(("--extra-ports",), "En este escaneo no se barren puertos.")
 
 
 class PeticionIncorrecta(Exception):
     """Lo que se ha pedido no se puede hacer: se dice y se sale con el código 2."""
+
+
+def _varios(valor) -> list:
+    return [] if valor is None else [valor] if isinstance(valor, str) else list(valor)
+
+
+def ficheros_pedidos(args) -> list:
+    return _varios(args.file)
+
+
+def _pedidos(args) -> tuple:
+    """(dominios, ficheros) tal como se han escrito en la orden."""
+    return _varios(args.domain) + _varios(args.domain_opt), ficheros_pedidos(args)
+
+
+def _lineas(ruta: str) -> list:
+    """Dominios de un fichero, uno por línea y con «#» para los comentarios. Sin validar."""
+    try:
+        with open(ruta, encoding="utf-8-sig") as fh:
+            return [leer_dominio(l.split("#", 1)[0]) for l in fh if l.split("#", 1)[0].strip()]
+    except UnicodeDecodeError as e:
+        raise PeticionIncorrecta(f"{ruta} no está guardado en UTF-8: ábrelo con un editor y guárdalo como UTF-8") from e
+    except OSError as e:
+        raise PeticionIncorrecta(f"No se pudo leer {ruta}: {_motivo(e)}") from e
+
+
+def _leer_lista(ruta: str) -> list:
+    """Como `_lineas`, para un fichero que puede no existir. Si existe y no se puede leer, lanza."""
+    return _lineas(ruta) if os.path.exists(ruta) else []
+
+
+def separar_dominios(nombres) -> tuple:
+    """(los que tienen forma de dominio, los que no), sin repetir y en su orden. «www.ejemplo.com» es ejemplo.com."""
+    nombres = list(dict.fromkeys(nombres))
+    return list(dict.fromkeys(dominio_a_analizar(d)[0] for d in nombres if is_valid_domain(d))), [d or "vacío" for d in nombres if not is_valid_domain(d)]
+
+
+def _dominios_env(nombre: str) -> list:
+    """Dominios de una variable de .env, separados por comas. Avisa de lo que no lo sea."""
+    validos, malos = separar_dominios(leer_dominio(t) for t in os.getenv(nombre, "").replace(";", ",").split(",") if t.strip())
+    if malos:
+        log.warning(f"[!] {nombre}: esto no es un dominio y no se usa: {', '.join(malos)}")
+    return validos
+
+
+def _validar(args, nombres) -> list:
+    """Los válidos. Los demás se dicen y quedan en `args.invalidos`, para que cuenten como fallo."""
+    nombres = list(dict.fromkeys(nombres))
+    validos, args.invalidos = separar_dominios(nombres)
+    for d in args.invalidos:
+        log.warning(f"[!] Dominio ignorado (formato inválido): {d}")
+    for d in filter(is_valid_domain, nombres):
+        dominio, aviso = dominio_a_analizar(d)
+        if aviso and not any(dominio.endswith("." + otro) for otro in validos):       # si se pide también el entero, sobra
+            ui.warn(aviso)
+    return validos
+
+
+def dominios_o_targets(args) -> list:
+    """Para los modos que usan targets.txt si no se pide ningún dominio. Si se pide alguno solo
+    vale ese, aunque esté mal escrito: pasar a targets.txt sería mirar otra cosa."""
+    return collect_domains(args) if any(_pedidos(args)) else _validar(args, _leer_lista("targets.txt"))
 
 
 def collect_domains(args) -> list:
@@ -269,40 +380,22 @@ def collect_domains(args) -> list:
 
     Un fichero de -f que no se puede leer lanza: seguir con los demás dominios (o con
     targets.txt) dejaría sin mirar justo los que se han pedido."""
-    domains = []
-    for d in (args.domain, args.domain_opt):
-        if d:
-            domains.append(leer_dominio(d))
-    if args.file:
-        try:
-            with open(args.file, encoding="utf-8-sig") as fh:
-                for line in fh:
-                    line = line.split("#", 1)[0].strip()
-                    if line:
-                        domains.append(leer_dominio(line))
-        except (OSError, UnicodeDecodeError) as e:
-            raise PeticionIncorrecta(f"No se pudo leer {args.file}: {_motivo(e)}") from e
+    escritos, ficheros = _pedidos(args)
+    domains = [leer_dominio(d) for d in escritos] + [d for f in ficheros for d in _lineas(f)]
 
-    # Modo interactivo si no se pasó ningún dominio y hay terminal
-    if not domains and sys.stdin.isatty() and not args.yes:
-        while True:
-            d = leer_dominio(input("   ▶ Introduce el dominio a analizar (ej: ejemplo.com): "))
-            if d and is_valid_domain(d):
-                domains.append(d)
+    # Modo interactivo si no se pidió ningún dominio y hay terminal
+    if not escritos and not ficheros and sys.stdin.isatty() and not args.yes:
+        while not domains:
+            try:
+                d = leer_dominio(input("   ▶ Introduce el dominio a analizar (ej: ejemplo.com): "))
+            except EOFError:          # Ctrl+D: no quiere contestar
+                print()
                 break
-            print("   ⚠️  Dominio no válido. Inténtalo de nuevo.")
-
-    # Validar y deduplicar conservando el orden
-    seen, valid = set(), []
-    for d in domains:
-        if d in seen:
-            continue
-        seen.add(d)
-        if is_valid_domain(d):
-            valid.append(d)
-        else:
-            log.warning(f"[!] Dominio ignorado (formato inválido): {d or 'vacío'}")
-    return valid
+            if is_valid_domain(d):
+                domains.append(d)
+            else:
+                print("   ⚠️  Dominio no válido. Inténtalo de nuevo.")
+    return _validar(args, domains)
 
 
 def decide_phase(flag, interactive, prompt, default=False) -> bool:
@@ -311,8 +404,13 @@ def decide_phase(flag, interactive, prompt, default=False) -> bool:
         return flag
     if interactive:
         for _ in range(3):
+            try:
+                r = input(prompt)
+            except EOFError:          # Ctrl+D: lo mismo que dejarlo en blanco
+                print()
+                break
             # Sin tildes, también si llegan sueltas: «sí» contaba como un no.
-            r = "".join(c for c in unicodedata.normalize("NFD", input(prompt)) if not unicodedata.combining(c))
+            r = "".join(c for c in unicodedata.normalize("NFD", r) if not unicodedata.combining(c))
             r = r.strip().lower()
             if not r:
                 break

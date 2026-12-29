@@ -43,6 +43,9 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
+if __name__ == "__main__":       # antes de importar lo demás: varios módulos leen el entorno al cargarse
+    from scripts.modules.arranque import preparar
+    preparar()
 from scripts.modules import estado, informe_unico, mapa_dns  # noqa: E402
 from scripts.modules.utils import escribir_atomico  # noqa: E402
 OUTPUTS = os.path.join(RAIZ, "outputs")
@@ -172,6 +175,7 @@ def construir(ejecuciones: Dict[str, str]) -> dict:
         d["novedades"] += mapa_dns.novedades(hig, filas_mapa, dom)
         veredictos: Dict[str, Tuple[str, str, str]] = {
             f["host"]: (VEREDICTO_MAPA[f["codigo"]], f["tecnico"], f["accion"]) for f in filas_mapa}
+        por_caducar = {f["host"]: f["cert_texto"] for f in filas_mapa if f["codigo"] == "CERT" and f["cert"]["tipo"] == "pronto"}
         cmp_ = hig.get("comparativa") or {}
         nuevos = set(cmp_.get("nuevos", []))
         no_estaban = nuevos | set(cmp_.get("nuevos_sin_dns") or []) | set(cmp_.get("redescubiertos") or [])
@@ -181,6 +185,7 @@ def construir(ejecuciones: Dict[str, str]) -> dict:
         for a in sorted(inv["activos"], key=lambda a: a["host"]):
             veredicto, motivo, accion = veredictos.get(a["host"], ("", "", ""))
             ctxt, cfecha = cert_txt(a)
+            ctxt = por_caducar.get(a["host"], ctxt)
             fuentes = ", ".join(a.get("fuentes") or fuentes_disc.get(a["host"], []))
             d["activos"].append([
                 dom, a["host"], "sí" if a.get("resuelve") else "no",
@@ -489,7 +494,7 @@ def escribir_txt(ruta: str, d: dict, fecha: str) -> None:
         L.append("")
         L.append(f"  LO PRIMERO ({len(r['urgentes'])}):")
         for t in r["urgentes"]:
-            L.extend(textwrap.wrap(f"[{t['prioridad']}] {t['que_hacer'].upper()} — {t['host']}: {t['frase']}",
+            L.extend(textwrap.wrap(f"[{mapa_dns.NOMBRE_PRIORIDAD[t['prioridad']]}] {t['que_hacer'].upper()} — {t['host']}: {t['frase']}",
                                    width=ANCHO, initial_indent="   - ", subsequent_indent="     "))
             L.extend(textwrap.wrap("Qué hacer: " + t["accion"], width=ANCHO,
                                    initial_indent="       ", subsequent_indent="       "))

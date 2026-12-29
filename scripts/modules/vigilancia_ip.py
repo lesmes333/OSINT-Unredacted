@@ -122,7 +122,7 @@ def enriquecer_ip(ip: str, cache: Cache = None) -> Dict:
                              "nota": "Shodan no tiene nada de esta IP"}
     k = os.getenv("ALIENVAULT_API_KEY", "")
     if k:
-        d = _get("AlienVault OTX", f"https://otx.alienvault.com/api/v1/indicators/IPv4/{ip}/general",
+        d = _get("AlienVault OTX", f"https://otx.alienvault.com/api/v1/indicators/{'IPv6' if ':' in ip else 'IPv4'}/{ip}/general",
                  headers={"X-OTX-API-KEY": k}) or {}
         if d:
             pulsos = (d.get("pulse_info") or {}).get("pulses") or []

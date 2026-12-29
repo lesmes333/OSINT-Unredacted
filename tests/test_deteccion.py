@@ -442,9 +442,9 @@ class TestCambiosAmenazas(unittest.TestCase):
                         ("3", "203.0.113.8", "ip", "2026-01-12"), ("4", "AcmeChecker", "termino", "2025-10-01"),
                         ("5", "203.0.113.7", "ip", ""))
         c = {x["clave"]: x for x in cambios_amenazas.comparar(actual, [antes])["cambios"]}
-        self.assertIn("1 referencia(s) antiguas", c["vigilancia:203.0.113.9"]["titulo"])
-        self.assertIn("2 sitio(s) nuevos", c["vigilancia:203.0.113.8"]["titulo"])
-        self.assertIn("1 de 2 son anteriores", c["vigilancia:203.0.113.8"]["detalle"])
+        self.assertIn("1 referencia(s) antigua(s)", c["vigilancia:203.0.113.9"]["titulo"])
+        self.assertIn("2 sitio(s) nuevo(s)", c["vigilancia:203.0.113.8"]["titulo"])
+        self.assertIn("1 de 2 ya existía(n) antes", c["vigilancia:203.0.113.8"]["detalle"])
         self.assertEqual(c["vigilancia:acmechecker"]["severidad"], "alta")      # lo nuestro no se rebaja por antiguo
         self.assertNotIn("anteriores", c["vigilancia:203.0.113.7"]["detalle"])  # sin fecha no se sabe
 
@@ -805,7 +805,7 @@ class TestCodigoOrg(unittest.TestCase):
         self.assertEqual(sw["equipo"], "Desarrollo")          # está fijado en un Dockerfile: lo cambia Desarrollo
         self.assertIn("web:docker/Dockerfile:3", sw["evidencia"][1])
         sec = next(r for r in recs if r["tipo"] == "secretos_en_codigo")
-        self.assertIn("1 ficheros", sec["resumen"])           # la clave pública de la app móvil no cuenta
+        self.assertIn("1 fichero(s)", sec["resumen"])           # la clave pública de la app móvil no cuenta
         self.assertTrue(any("api:settings/production.py:12" in e for e in sec["evidencia"]))
         self.assertEqual(rec.desde_informe(datos), [r for r in rec.desde_informe(datos) if r["tipo"] == "software_vulnerable"])
 
